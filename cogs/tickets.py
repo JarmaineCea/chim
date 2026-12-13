@@ -597,11 +597,19 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             f"**{len(tickets)}** open ticket(s) found. Pick which to close, or close them all.",
             view=view, ephemeral=True)
 
-    @app_commands.command(name="rename", description="Rename this ticket channel")
-    @app_commands.describe(name="New channel name")
-    async def rename(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 100]):
+    @app_commands.command(name="rename", description="Rename this ticket: the part before and/or after the dot")
+    @app_commands.describe(before="Text before the dot, e.g. order", after="Text after the dot, e.g. 0004-paid")
+    async def rename(self, interaction: discord.Interaction,
+                     before: app_commands.Range[str, 1, 50] | None = None,
+                     after: app_commands.Range[str, 1, 50] | None = None):
+        if not before and not after:
+            return await interaction.response.send_message(
+                "Fill in `before`, `after`, or both.", ephemeral=True)
         if not await self._staff_in_ticket(interaction):
             return
+        current = interaction.channel.name
+        old_before, sep, old_after = current.partition(NAME_SEP)
+        name = f"{before or old_before}{NAME_SEP}{after or old_after}" if (sep or after) else (before or current)
         old = interaction.channel.name
         await interaction.response.defer()
         try:

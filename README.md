@@ -68,7 +68,7 @@ Quick start:
 | `/ticket question remove type question` · `/ticket question clear type` | Edit the form |
 | `/ticket close [reason]` · `/ticket add member` · `/ticket remove member` | Use inside a ticket |
 | `/ticket bulkclose` | Close many tickets at once: pick from a private list (up to 25) or close all. Each still gets a transcript |
-| `/ticket rename name` | Rename the ticket channel you're in (staff only; Discord allows 2 renames per 10 minutes) |
+| `/ticket rename [before] [after]` | Change the part before and/or after the dot, e.g. `order．0004` → `paid．0004` (staff only; Discord allows 2 renames per 10 minutes) |
 
 How it works: a member presses a button → fills in the form → a private channel like `order．0012` is created in that type's category, showing their answers (question in bold, answer underneath) with a #FEE3FF accent, and grey **Claim** and **Close** buttons. Only staff and admins can close tickets, and closing only asks to confirm; staff can add a reason afterwards with **Edit Reason** (or use `/ticket close reason:`). The **transcript channel** then gets a "Ticket Closed" log (ID, opener, closer, open time, claimer, type, reason) with the HTML transcript attached and an **Edit Reason** button. The opener also gets the transcript by DM. Download the `.html` file and open it in a browser to read it.
 
