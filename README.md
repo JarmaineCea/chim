@@ -1,4 +1,4 @@
-# Discord Bot
+# Chim — Discord Bot
 
 An all-in-one Discord bot written in Python (discord.py 2.x). It has:
 
@@ -34,7 +34,7 @@ Requires Python 3.10+.
 
 ```bash
 git clone <your-repo-url>
-cd discord-bot
+cd chim
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
