@@ -49,13 +49,26 @@ Tip: set `DEV_GUILD_ID` in `.env` to your server's ID while testing so commands 
 Admin commands are hidden from members who don't have the needed permission. You can change who sees them in **Server Settings → Integrations → your bot**.
 
 ### Tickets
+Quick start:
+1. `/ticket setup staff_role transcript_channel [default_category]`
+2. `/ticket preset [order_category] [report_category] [other_category]`: creates the **order / report / other** buttons, each with its form
+3. Write your panel text as a normal message (as yourself), then run `/ticket panel channel` to post the buttons under it. Or add `message:` to have the bot post the text too.
+
 | Command | What it does |
 |---|---|
-| `/ticket setup channel staff_role log_channel [category] [title] [description]` | Posts the "Open Ticket" panel and saves settings |
-| `/ticket close` | Close the current ticket (same as the Close button) |
-| `/ticket add member` / `/ticket remove member` | Add or remove someone from a ticket |
+| `/ticket setup` | Staff role, transcript channel, default category |
+| `/ticket preset` | Adds the order / report / other types and their forms |
+| `/ticket panel channel [message] [title]` | Posts the ticket buttons |
+| `/ticket refresh` | Updates posted panels (happens automatically when you edit types) |
+| `/ticket settings` | Shows all settings, types, categories and questions |
+| `/ticket type add name [category] [label] [emoji] [style]` | Adds a new button |
+| `/ticket type edit type [category] [label] [emoji] [style]` | **Change which category a type's tickets go to**, or its button text, emoji or colour |
+| `/ticket type remove type` · `/ticket type list` | Remove or list types |
+| `/ticket question add type label [placeholder] [required] [long]` | Adds a form question (max 5 per type) |
+| `/ticket question remove type question` · `/ticket question clear type` | Edit the form |
+| `/ticket close [reason]` · `/ticket add member` · `/ticket remove member` | Use inside a ticket |
 
-Each ticket is a private channel for the opener and the staff role. **Close** saves an HTML transcript, posts it in the log channel, DMs it to the opener, then deletes the channel.
+How it works: a member presses a button → fills in the form → a private channel like `order-0012` is created in that type's category, showing their answers, with **Claim** and **Close** buttons. Closing asks for an optional reason. The **transcript channel** then gets a "Ticket Closed" log (ID, opener, closer, open time, claimer, type, reason) with the HTML transcript attached and an **Edit Reason** button. The opener also gets the transcript by DM. Download the `.html` file and open it in a browser to read it.
 
 ### Welcome and auto-role
 | Command | What it does |

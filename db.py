@@ -20,6 +20,32 @@ CREATE TABLE IF NOT EXISTS tickets (
     opened_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     closed      INTEGER NOT NULL DEFAULT 0
 );
+-- Ticket types = the buttons on the panel (e.g. order / report / other)
+CREATE TABLE IF NOT EXISTS ticket_types (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id     INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    emoji        TEXT,
+    style        TEXT NOT NULL DEFAULT 'secondary',
+    category_id  INTEGER,
+    UNIQUE (guild_id, name)
+);
+-- Form questions shown when a member presses a ticket button (max 5 per type)
+CREATE TABLE IF NOT EXISTS ticket_questions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    type_id      INTEGER NOT NULL REFERENCES ticket_types(id) ON DELETE CASCADE,
+    label        TEXT NOT NULL,
+    placeholder  TEXT,
+    required     INTEGER NOT NULL DEFAULT 1,
+    long         INTEGER NOT NULL DEFAULT 0
+);
+-- Messages that carry ticket buttons, so they can be refreshed when types change
+CREATE TABLE IF NOT EXISTS ticket_panels (
+    message_id  INTEGER PRIMARY KEY,
+    channel_id  INTEGER NOT NULL,
+    guild_id    INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS welcome_config (
     guild_id    INTEGER PRIMARY KEY,
     channel_id  INTEGER,
@@ -69,7 +95,28 @@ class Database:
         self.conn.row_factory = aiosqlite.Row
         await self.conn.execute("PRAGMA foreign_keys = ON")
         await self.conn.executescript(SCHEMA)
+        await self._migrate()
         await self.conn.commit()
+
+    async def _migrate(self) -> None:
+        """Add columns introduced after the first release to existing databases."""
+        new_columns = {
+            "tickets": {
+                "type_id": "INTEGER",
+                "opened_ts": "INTEGER",
+                "closed_ts": "INTEGER",
+                "closed_by": "INTEGER",
+                "reason": "TEXT",
+                "transcript_channel_id": "INTEGER",
+                "transcript_message_id": "INTEGER",
+            },
+        }
+        for table, cols in new_columns.items():
+            async with self.conn.execute(f"PRAGMA table_info({table})") as cur:
+                existing = {row[1] for row in await cur.fetchall()}
+            for name, kind in cols.items():
+                if name not in existing:
+                    await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
     async def close(self) -> None:
         if self.conn:

@@ -1,13 +1,52 @@
-"""Ticket system with claim/close buttons and HTML transcripts."""
+"""Ticket system.
+
+- A panel of buttons (one per ticket type, e.g. order / report / other).
+- Each button can open a form (up to 5 questions) before the ticket is made.
+- Each type sends its channels to its own category.
+- Closing posts a summary + HTML transcript to the transcript channel (with an
+  Edit Reason button) and DMs a copy to the person who opened it.
+"""
 from __future__ import annotations
 
 import asyncio
+import datetime
+import re
+import time
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.panels import STYLE_CHOICES, STYLES
 from utils.transcript import build_transcript
+
+MAX_TYPES = 25
+MAX_QUESTIONS = 5
+
+# The preset that matches the order / report / other panel
+PRESET = {
+    "order": [
+        ("discord username", "ex. jinchurikaze", True, False),
+        ("item name", "ex. 1000 valorant points", True, False),
+        ("quantity", "ex. 5", True, False),
+        ("mode of payment", "ex. gcash", True, False),
+        ("game username", "ex. milo #rah", False, False),
+    ],
+    "other": [
+        ("discord username", "ex. jinchurikaze", True, False),
+        ("concerns", "ex. partnership", True, True),
+    ],
+    "report": [
+        ("discord username", "ex. jinchurikaze", True, False),
+        ("item name", "ex. nboost", True, False),
+        ("issue", "ex. revoked nboost", True, True),
+        ("did you vouch us?", "no vouch = no replacement or refund", True, False),
+    ],
+}
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:20] or "ticket"
 
 
 def is_staff(member: discord.Member, staff_role_id: int | None) -> bool:
@@ -16,194 +55,323 @@ def is_staff(member: discord.Member, staff_role_id: int | None) -> bool:
     return staff_role_id is not None and any(r.id == staff_role_id for r in member.roles)
 
 
-class OpenTicketView(discord.ui.View):
-    """Persistent view on the ticket panel."""
+def tickets_cog(interaction: discord.Interaction) -> "Tickets":
+    return interaction.client.get_cog("Tickets")
 
-    def __init__(self, cog: "Tickets") -> None:
-        super().__init__(timeout=None)
-        self.cog = cog
 
-    @discord.ui.button(label="Open Ticket", emoji="🎫", style=discord.ButtonStyle.primary,
-                       custom_id="ticket:open")
-    async def open_ticket(self, interaction: discord.Interaction, _: discord.ui.Button):
-        await self.cog.open_ticket(interaction)
+# ---------------------------------------------------------------- buttons --
+class OpenTicketButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:open:(?P<id>\d+)"):
+    def __init__(self, type_id: int, label: str = "ticket", emoji: str | None = None,
+                 style: discord.ButtonStyle = discord.ButtonStyle.secondary) -> None:
+        super().__init__(discord.ui.Button(label=label, emoji=emoji, style=style,
+                                           custom_id=f"ticket:open:{type_id}"))
+        self.type_id = type_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await tickets_cog(interaction).start_open(interaction, self.type_id)
+
+
+class EditReasonButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:reason:(?P<id>\d+)"):
+    def __init__(self, channel_id: int) -> None:
+        super().__init__(discord.ui.Button(label="Edit Reason", emoji="✏️", style=discord.ButtonStyle.secondary,
+                                           custom_id=f"ticket:reason:{channel_id}"))
+        self.channel_id = channel_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = tickets_cog(interaction)
+        config = await cog.get_config(interaction.guild_id)
+        if not is_staff(interaction.user, config["staff_role_id"] if config else None):
+            return await interaction.response.send_message("Only staff can edit the reason.", ephemeral=True)
+        row = await cog.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (self.channel_id,))
+        if not row:
+            return await interaction.response.send_message("I can't find that ticket anymore.", ephemeral=True)
+        await interaction.response.send_modal(EditReasonModal(cog, self.channel_id, row["reason"]))
 
 
 class TicketControlsView(discord.ui.View):
-    """Persistent view inside each ticket channel."""
+    """Claim / Close buttons inside every ticket channel (persistent)."""
 
-    def __init__(self, cog: "Tickets") -> None:
+    def __init__(self) -> None:
         super().__init__(timeout=None)
-        self.cog = cog
 
-    @discord.ui.button(label="Claim", emoji="🙋", style=discord.ButtonStyle.success,
-                       custom_id="ticket:claim")
-    async def claim(self, interaction: discord.Interaction, _: discord.ui.Button):
-        await self.cog.claim_ticket(interaction)
+    @discord.ui.button(label="Claim", emoji="🙋", style=discord.ButtonStyle.success, custom_id="ticket:claim")
+    async def claim(self, interaction: discord.Interaction, _):
+        await tickets_cog(interaction).claim_ticket(interaction)
 
-    @discord.ui.button(label="Close", emoji="🔒", style=discord.ButtonStyle.danger,
-                       custom_id="ticket:close")
-    async def close(self, interaction: discord.Interaction, _: discord.ui.Button):
-        await interaction.response.send_message(
-            "Are you sure you want to close this ticket?",
-            view=ConfirmCloseView(self.cog), ephemeral=True,
-        )
+    @discord.ui.button(label="Close", emoji="🔒", style=discord.ButtonStyle.danger, custom_id="ticket:close")
+    async def close(self, interaction: discord.Interaction, _):
+        await interaction.response.send_modal(CloseModal(tickets_cog(interaction)))
 
 
-class ConfirmCloseView(discord.ui.View):
+# ----------------------------------------------------------------- modals --
+class TicketFormModal(discord.ui.Modal):
+    def __init__(self, cog: "Tickets", ttype, questions) -> None:
+        super().__init__(title=ttype["label"][:45], timeout=900)
+        self.cog, self.ttype = cog, ttype
+        self.fields: list[tuple[str, discord.ui.TextInput]] = []
+        for q in questions[:MAX_QUESTIONS]:
+            ti = discord.ui.TextInput(
+                label=q["label"][:45],
+                placeholder=(q["placeholder"] or "")[:100] or None,
+                required=bool(q["required"]),
+                style=discord.TextStyle.paragraph if q["long"] else discord.TextStyle.short,
+                max_length=1000 if q["long"] else 200,
+            )
+            self.add_item(ti)
+            self.fields.append((q["label"], ti))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        answers = [(label, ti.value.strip()) for label, ti in self.fields]
+        await self.cog.create_ticket(interaction, self.ttype, answers)
+
+
+class CloseModal(discord.ui.Modal, title="Close ticket"):
+    reason = discord.ui.TextInput(label="Reason (optional)", required=False, max_length=500,
+                                  style=discord.TextStyle.paragraph, placeholder="ex. order completed")
+
     def __init__(self, cog: "Tickets") -> None:
-        super().__init__(timeout=60)
+        super().__init__()
         self.cog = cog
 
-    @discord.ui.button(label="Yes, close it", style=discord.ButtonStyle.danger)
-    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button):
-        await self.cog.close_ticket(interaction)
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
-        await interaction.response.edit_message(content="Cancelled.", view=None)
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.cog.close_ticket(interaction, self.reason.value.strip() or None)
 
 
+class EditReasonModal(discord.ui.Modal, title="Edit reason"):
+    def __init__(self, cog: "Tickets", channel_id: int, current: str | None) -> None:
+        super().__init__()
+        self.cog, self.channel_id = cog, channel_id
+        self.reason = discord.ui.TextInput(label="Reason", default=current, max_length=500,
+                                           style=discord.TextStyle.paragraph)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.cog.db.execute("UPDATE tickets SET reason = ? WHERE channel_id = ?",
+                                  (self.reason.value.strip(), self.channel_id))
+        row = await self.cog.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (self.channel_id,))
+        await interaction.response.edit_message(embed=await self.cog.closed_embed(row))
+
+
+# -------------------------------------------------------------------- cog --
 @app_commands.guild_only()
 class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket system"):
+    type_group = app_commands.Group(name="type", description="Ticket types (the panel buttons)",
+                                    default_permissions=discord.Permissions(manage_guild=True))
+    question_group = app_commands.Group(name="question", description="Form questions for a ticket type",
+                                        default_permissions=discord.Permissions(manage_guild=True))
+
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db
         self._lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
-        self.bot.add_view(OpenTicketView(self))
-        self.bot.add_view(TicketControlsView(self))
+        self.bot.add_view(TicketControlsView())
+        self.bot.add_dynamic_items(OpenTicketButton, EditReasonButton)
 
-    # ---------- helpers ----------
+    # ---------- data helpers ----------
     async def get_config(self, guild_id: int):
         return await self.db.fetchone("SELECT * FROM ticket_config WHERE guild_id = ?", (guild_id,))
 
-    async def get_ticket(self, channel_id: int):
-        return await self.db.fetchone(
-            "SELECT * FROM tickets WHERE channel_id = ? AND closed = 0", (channel_id,)
-        )
+    async def get_type(self, guild_id: int, name: str):
+        return await self.db.fetchone("SELECT * FROM ticket_types WHERE guild_id = ? AND name = ?",
+                                      (guild_id, name.lower().strip()))
 
-    # ---------- actions ----------
-    async def open_ticket(self, interaction: discord.Interaction) -> None:
-        guild, user = interaction.guild, interaction.user
-        config = await self.get_config(guild.id)
-        if not config:
+    async def get_types(self, guild_id: int):
+        return await self.db.fetchall("SELECT * FROM ticket_types WHERE guild_id = ? ORDER BY id", (guild_id,))
+
+    async def get_questions(self, type_id: int):
+        return await self.db.fetchall("SELECT * FROM ticket_questions WHERE type_id = ? ORDER BY id", (type_id,))
+
+    async def open_ticket_row(self, channel_id: int):
+        return await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ? AND closed = 0", (channel_id,))
+
+    async def build_panel_view(self, guild_id: int) -> discord.ui.View:
+        view = discord.ui.View(timeout=None)
+        for t in await self.get_types(guild_id):
+            view.add_item(OpenTicketButton(t["id"], t["label"], t["emoji"],
+                                           STYLES.get(t["style"], discord.ButtonStyle.secondary)))
+        return view
+
+    async def refresh_panels(self, guild: discord.Guild) -> int:
+        """Update every posted panel after types change. Returns how many were updated."""
+        view = await self.build_panel_view(guild.id)
+        updated = 0
+        for p in await self.db.fetchall("SELECT * FROM ticket_panels WHERE guild_id = ?", (guild.id,)):
+            channel = guild.get_channel(p["channel_id"])
+            try:
+                msg = await channel.fetch_message(p["message_id"])
+                await msg.edit(view=view)
+                updated += 1
+            except (AttributeError, discord.NotFound):
+                await self.db.execute("DELETE FROM ticket_panels WHERE message_id = ?", (p["message_id"],))
+            except discord.Forbidden:
+                pass  # can't see that channel anymore
+        return updated
+
+    async def closed_embed(self, t) -> discord.Embed:
+        ttype = await self.db.fetchone("SELECT label FROM ticket_types WHERE id = ?", (t["type_id"],)) if t["type_id"] else None
+        e = discord.Embed(title="Ticket Closed", colour=discord.Colour.green())
+        e.add_field(name="🆔 Ticket ID", value=str(t["number"]))
+        e.add_field(name="✅ Opened By", value=f"<@{t['owner_id']}>")
+        e.add_field(name="🔒 Closed By", value=f"<@{t['closed_by']}>" if t["closed_by"] else "Unknown")
+        e.add_field(name="🕒 Open Time", value=f"<t:{t['opened_ts']}:f>" if t["opened_ts"] else "Unknown")
+        e.add_field(name="🙋 Claimed By", value=f"<@{t['claimed_by']}>" if t["claimed_by"] else "Not claimed")
+        e.add_field(name="🏷️ Type", value=ttype["label"] if ttype else "Unknown")
+        e.add_field(name="❓ Reason", value=t["reason"] or "No reason specified", inline=False)
+        if t["closed_ts"]:
+            e.timestamp = datetime.datetime.fromtimestamp(t["closed_ts"], tz=datetime.timezone.utc)
+        return e
+
+    # ---------- opening ----------
+    async def start_open(self, interaction: discord.Interaction, type_id: int) -> None:
+        config = await self.get_config(interaction.guild_id)
+        ttype = await self.db.fetchone("SELECT * FROM ticket_types WHERE id = ? AND guild_id = ?",
+                                       (type_id, interaction.guild_id))
+        if not config or not ttype:
             return await interaction.response.send_message(
-                "Tickets aren't set up yet. Ask an admin to run `/ticket setup`.", ephemeral=True)
+                "This ticket button isn't set up. Please tell a staff member.", ephemeral=True)
+        existing = await self.db.fetchone(
+            "SELECT channel_id FROM tickets WHERE guild_id = ? AND owner_id = ? AND type_id = ? AND closed = 0",
+            (interaction.guild_id, interaction.user.id, type_id))
+        if existing and interaction.guild.get_channel(existing["channel_id"]):
+            return await interaction.response.send_message(
+                f"You already have an open **{ttype['label']}** ticket: <#{existing['channel_id']}>", ephemeral=True)
 
+        questions = await self.get_questions(type_id)
+        if questions:
+            await interaction.response.send_modal(TicketFormModal(self, ttype, questions))
+        else:
+            await self.create_ticket(interaction, ttype, [])
+
+    async def create_ticket(self, interaction: discord.Interaction, ttype, answers: list[tuple[str, str]]) -> None:
+        guild, user = interaction.guild, interaction.user
         await interaction.response.defer(ephemeral=True, thinking=True)
-        async with self._lock:  # stops double-clicks creating two tickets
+        config = await self.get_config(guild.id)
+
+        async with self._lock:  # stops double submits creating two tickets
             existing = await self.db.fetchone(
-                "SELECT channel_id FROM tickets WHERE guild_id = ? AND owner_id = ? AND closed = 0",
-                (guild.id, user.id),
-            )
+                "SELECT channel_id FROM tickets WHERE guild_id = ? AND owner_id = ? AND type_id = ? AND closed = 0",
+                (guild.id, user.id, ttype["id"]))
             if existing and guild.get_channel(existing["channel_id"]):
                 return await interaction.followup.send(
                     f"You already have an open ticket: <#{existing['channel_id']}>", ephemeral=True)
 
-            await self.db.execute(
-                "UPDATE ticket_config SET counter = counter + 1 WHERE guild_id = ?", (guild.id,))
+            await self.db.execute("UPDATE ticket_config SET counter = counter + 1 WHERE guild_id = ?", (guild.id,))
             number = (await self.get_config(guild.id))["counter"]
 
             overwrites = {
                 guild.default_role: discord.PermissionOverwrite(view_channel=False),
                 user: discord.PermissionOverwrite(view_channel=True, send_messages=True,
                                                   attach_files=True, read_message_history=True),
-                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
-                                                      manage_channels=True, read_message_history=True),
+                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True,
+                                                      read_message_history=True, embed_links=True, attach_files=True),
             }
             staff_role = guild.get_role(config["staff_role_id"]) if config["staff_role_id"] else None
             if staff_role:
                 overwrites[staff_role] = discord.PermissionOverwrite(
                     view_channel=True, send_messages=True, attach_files=True, read_message_history=True)
 
-            category = guild.get_channel(config["category_id"]) if config["category_id"] else None
+            category = guild.get_channel(ttype["category_id"] or config["category_id"] or 0)
+            if not isinstance(category, discord.CategoryChannel):
+                category = None
             try:
                 channel = await guild.create_text_channel(
-                    name=f"ticket-{number:04d}",
-                    category=category if isinstance(category, discord.CategoryChannel) else None,
-                    overwrites=overwrites,
-                    topic=f"Ticket for {user} ({user.id})",
-                    reason=f"Ticket opened by {user}",
-                )
+                    name=f"{slug(ttype['name'])}-{number:04d}", category=category, overwrites=overwrites,
+                    topic=f"{ttype['label']} ticket for {user} ({user.id})", reason=f"Ticket opened by {user}")
             except discord.Forbidden:
                 return await interaction.followup.send(
-                    "I don't have permission to create channels. Ask an admin to check my role.",
-                    ephemeral=True)
+                    "I don't have permission to create the ticket channel. Please tell a staff member.", ephemeral=True)
+            except discord.HTTPException:
+                # usually: the category is full (50 channels max) — fall back to no category
+                channel = await guild.create_text_channel(
+                    name=f"{slug(ttype['name'])}-{number:04d}", overwrites=overwrites,
+                    topic=f"{ttype['label']} ticket for {user} ({user.id})", reason=f"Ticket opened by {user}")
 
             await self.db.execute(
-                "INSERT INTO tickets (channel_id, guild_id, owner_id, number) VALUES (?, ?, ?, ?)",
-                (channel.id, guild.id, user.id, number),
-            )
+                "INSERT INTO tickets (channel_id, guild_id, owner_id, number, type_id, opened_ts) VALUES (?, ?, ?, ?, ?, ?)",
+                (channel.id, guild.id, user.id, number, ttype["id"], int(time.time())))
 
         embed = discord.Embed(
-            title=f"Ticket #{number:04d}",
-            description=f"Hi {user.mention}! Describe your issue and a staff member will be with you soon.",
-            colour=discord.Colour.blurple(),
-        )
+            title=f"{ttype['label']} ticket · #{number:04d}",
+            description=f"Hi {user.mention}! A staff member will be with you soon.",
+            colour=discord.Colour.blurple())
+        for label, value in answers:
+            embed.add_field(name=label, value=value or "—", inline=False)
+        embed.set_footer(text="Press Close when your concern is resolved.")
         ping = f"{user.mention} {staff_role.mention}" if staff_role else user.mention
-        await channel.send(content=ping, embed=embed, view=TicketControlsView(self),
+        await channel.send(content=ping, embed=embed, view=TicketControlsView(),
                            allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         await interaction.followup.send(f"Your ticket has been created: {channel.mention}", ephemeral=True)
 
+    # ---------- claim / close ----------
     async def claim_ticket(self, interaction: discord.Interaction) -> None:
-        ticket = await self.get_ticket(interaction.channel_id)
+        ticket = await self.open_ticket_row(interaction.channel_id)
         config = await self.get_config(interaction.guild_id)
         if not ticket:
             return await interaction.response.send_message("This isn't an open ticket.", ephemeral=True)
         if not is_staff(interaction.user, config["staff_role_id"] if config else None):
             return await interaction.response.send_message("Only staff can claim tickets.", ephemeral=True)
         if ticket["claimed_by"]:
-            return await interaction.response.send_message(
-                f"Already claimed by <@{ticket['claimed_by']}>.", ephemeral=True)
+            return await interaction.response.send_message(f"Already claimed by <@{ticket['claimed_by']}>.", ephemeral=True)
         await self.db.execute("UPDATE tickets SET claimed_by = ? WHERE channel_id = ?",
                               (interaction.user.id, interaction.channel_id))
-        await interaction.response.send_message(
-            embed=discord.Embed(description=f"🙋 {interaction.user.mention} has claimed this ticket.",
-                                colour=discord.Colour.green()))
+        await interaction.response.send_message(embed=discord.Embed(
+            description=f"🙋 {interaction.user.mention} has claimed this ticket.", colour=discord.Colour.green()))
 
-    async def close_ticket(self, interaction: discord.Interaction) -> None:
+    async def close_ticket(self, interaction: discord.Interaction, reason: str | None) -> None:
         channel = interaction.channel
-        ticket = await self.get_ticket(channel.id)
+        ticket = await self.open_ticket_row(channel.id)
         config = await self.get_config(interaction.guild_id)
         if not ticket:
             return await interaction.response.send_message("This isn't an open ticket.", ephemeral=True)
         staff_id = config["staff_role_id"] if config else None
         if interaction.user.id != ticket["owner_id"] and not is_staff(interaction.user, staff_id):
-            return await interaction.response.send_message(
-                "Only the ticket owner or staff can close this.", ephemeral=True)
+            return await interaction.response.send_message("Only the ticket owner or staff can close this.", ephemeral=True)
 
-        if interaction.response.is_done():
-            await interaction.followup.send("Closing ticket and saving transcript…")
-        else:
-            await interaction.response.send_message("Closing ticket and saving transcript…")
-        await self.db.execute("UPDATE tickets SET closed = 1 WHERE channel_id = ?", (channel.id,))
-
+        await interaction.response.send_message("🔒 Closing ticket and saving the transcript…")
+        await self.db.execute(
+            "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ? WHERE channel_id = ?",
+            (interaction.user.id, int(time.time()), reason, channel.id))
+        ticket = await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (channel.id,))
         guild = interaction.guild
-        opener = guild.get_member(ticket["owner_id"]) or await self.bot.fetch_user(ticket["owner_id"])
-        summary = discord.Embed(title=f"Ticket #{ticket['number']:04d} closed", colour=discord.Colour.red())
-        summary.add_field(name="Opened by", value=f"<@{ticket['owner_id']}>")
-        summary.add_field(name="Closed by", value=interaction.user.mention)
-        summary.add_field(name="Claimed by",
-                          value=f"<@{ticket['claimed_by']}>" if ticket["claimed_by"] else "Nobody")
+        opener = guild.get_member(ticket["owner_id"])
+        if opener is None:
+            try:
+                opener = await self.bot.fetch_user(ticket["owner_id"])
+            except discord.HTTPException:
+                opener = None
+        embed = await self.closed_embed(ticket)
 
-        # Log channel copy
+        # Transcript channel: summary + file + Edit Reason button
         log_channel = guild.get_channel(config["log_channel_id"]) if config and config["log_channel_id"] else None
         if log_channel:
-            file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
+            view = discord.ui.View(timeout=None)
+            view.add_item(EditReasonButton(channel.id))
             try:
-                await log_channel.send(embed=summary, file=file)
+                file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
+                msg = await log_channel.send(embed=embed, file=file, view=view)
+                await self.db.execute(
+                    "UPDATE tickets SET transcript_channel_id = ?, transcript_message_id = ? WHERE channel_id = ?",
+                    (log_channel.id, msg.id, channel.id))
             except discord.HTTPException:
                 pass
 
         # DM copy for the opener
         if opener:
-            file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
             try:
-                await opener.send(content=f"Your ticket in **{guild.name}** was closed. Here's the transcript:",
-                                  embed=summary, file=file)
-            except (discord.Forbidden, discord.HTTPException):
+                file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
+                await opener.send(content=f"Your ticket in **{guild.name}** was closed. Here's your transcript:",
+                                  embed=embed, file=file)
+            except discord.HTTPException:
                 pass  # DMs closed
 
         await asyncio.sleep(5)
@@ -212,35 +380,118 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         except discord.HTTPException:
             pass
 
-    # ---------- slash commands ----------
-    @app_commands.command(name="setup", description="Post a ticket panel and set ticket options")
+    # ================================================== slash commands ====
+    async def _type_ac(self, interaction: discord.Interaction, current: str):
+        return [app_commands.Choice(name=f"{t['label']} ({t['name']})"[:100], value=t["name"])
+                for t in await self.get_types(interaction.guild_id)
+                if current.lower() in t["name"] or current.lower() in t["label"].lower()][:25]
+
+    @app_commands.command(name="setup", description="Set the staff role, transcript channel and default category")
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.describe(
-        channel="Where to post the 'Open Ticket' panel",
-        staff_role="Role that can see and manage tickets",
-        log_channel="Where transcripts get posted",
-        category="Category new ticket channels go in (optional)",
-        title="Panel title", description="Panel text",
-    )
-    async def setup(self, interaction: discord.Interaction, channel: discord.TextChannel,
-                    staff_role: discord.Role, log_channel: discord.TextChannel,
-                    category: discord.CategoryChannel | None = None,
-                    title: str = "Support Tickets",
-                    description: str = "Need help? Click the button below to open a private ticket."):
+    @app_commands.describe(staff_role="Role that can see, claim and close tickets",
+                           transcript_channel="Where closed-ticket logs and transcripts are posted",
+                           default_category="Category for ticket types that don't have their own")
+    async def setup_cmd(self, interaction: discord.Interaction, staff_role: discord.Role,
+                        transcript_channel: discord.TextChannel,
+                        default_category: discord.CategoryChannel | None = None):
         await self.db.execute(
-            """INSERT INTO ticket_config (guild_id, category_id, staff_role_id, log_channel_id)
-               VALUES (?, ?, ?, ?)
+            """INSERT INTO ticket_config (guild_id, category_id, staff_role_id, log_channel_id) VALUES (?, ?, ?, ?)
                ON CONFLICT(guild_id) DO UPDATE SET category_id = excluded.category_id,
                  staff_role_id = excluded.staff_role_id, log_channel_id = excluded.log_channel_id""",
-            (interaction.guild_id, category.id if category else None, staff_role.id, log_channel.id),
-        )
-        embed = discord.Embed(title=title, description=description, colour=discord.Colour.blurple())
-        await channel.send(embed=embed, view=OpenTicketView(self))
-        await interaction.response.send_message(f"Ticket panel posted in {channel.mention}.", ephemeral=True)
+            (interaction.guild_id, default_category.id if default_category else None, staff_role.id, transcript_channel.id))
+        types = await self.get_types(interaction.guild_id)
+        next_step = ("Next: `/ticket preset` to add order / report / other, or `/ticket type add`."
+                     if not types else "Post the panel with `/ticket panel`.")
+        await interaction.response.send_message(
+            f"✅ Saved. Staff: {staff_role.mention} · Transcripts: {transcript_channel.mention}\n{next_step}",
+            ephemeral=True)
+
+    @app_commands.command(name="preset", description="Create the order / report / other ticket types with their forms")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(order_category="Category for order tickets", report_category="Category for report tickets",
+                           other_category="Category for other tickets")
+    async def preset(self, interaction: discord.Interaction,
+                     order_category: discord.CategoryChannel | None = None,
+                     report_category: discord.CategoryChannel | None = None,
+                     other_category: discord.CategoryChannel | None = None):
+        cats = {"order": order_category, "report": report_category, "other": other_category}
+        made, skipped = [], []
+        for name, questions in PRESET.items():
+            if await self.get_type(interaction.guild_id, name):
+                skipped.append(name)
+                continue
+            type_id = await self.db.execute(
+                "INSERT INTO ticket_types (guild_id, name, label, style, category_id) VALUES (?, ?, ?, 'secondary', ?)",
+                (interaction.guild_id, name, name, cats[name].id if cats[name] else None))
+            for label, placeholder, required, long in questions:
+                await self.db.execute(
+                    "INSERT INTO ticket_questions (type_id, label, placeholder, required, long) VALUES (?, ?, ?, ?, ?)",
+                    (type_id, label, placeholder, int(required), int(long)))
+            made.append(name)
+        await self.refresh_panels(interaction.guild)
+        msg = f"Created: {', '.join(made) or 'nothing'}."
+        if skipped:
+            msg += f" Already existed (left unchanged): {', '.join(skipped)}."
+        await interaction.response.send_message(msg + " Post the buttons with `/ticket panel`.", ephemeral=True)
+
+    @app_commands.command(name="panel", description="Post the ticket buttons in a channel")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(channel="Where to post the buttons",
+                           message="Optional text above the buttons (use \\n for new lines). Leave empty for buttons only.",
+                           title="Optional embed title (only used with a message)")
+    async def panel(self, interaction: discord.Interaction, channel: discord.TextChannel,
+                    message: str | None = None, title: str | None = None):
+        if not await self.get_config(interaction.guild_id):
+            return await interaction.response.send_message("Run `/ticket setup` first.", ephemeral=True)
+        if not await self.get_types(interaction.guild_id):
+            return await interaction.response.send_message(
+                "There are no ticket types yet. Run `/ticket preset` or `/ticket type add` first.", ephemeral=True)
+        view = await self.build_panel_view(interaction.guild_id)
+        embed = discord.Embed(title=title, description=message.replace("\\n", "\n"),
+                              colour=discord.Colour.blurple()) if message else None
+        try:
+            msg = await channel.send(embed=embed, view=view) if embed else await channel.send(view=view)
+        except discord.Forbidden:
+            return await interaction.response.send_message(f"I can't post in {channel.mention}.", ephemeral=True)
+        except discord.HTTPException:
+            return await interaction.response.send_message(
+                "Discord rejected a button. One of the ticket types probably has an invalid emoji: "
+                "fix it with `/ticket type edit`.", ephemeral=True)
+        await self.db.execute("INSERT INTO ticket_panels (message_id, channel_id, guild_id) VALUES (?, ?, ?)",
+                              (msg.id, channel.id, interaction.guild_id))
+        await interaction.response.send_message(f"Panel posted in {channel.mention}.", ephemeral=True)
+
+    @app_commands.command(name="refresh", description="Update all posted panels with the current buttons")
+    @app_commands.default_permissions(manage_guild=True)
+    async def refresh(self, interaction: discord.Interaction):
+        n = await self.refresh_panels(interaction.guild)
+        await interaction.response.send_message(f"Updated {n} panel(s).", ephemeral=True)
+
+    @app_commands.command(name="settings", description="Show the ticket settings")
+    @app_commands.default_permissions(manage_guild=True)
+    async def settings(self, interaction: discord.Interaction):
+        await self.send_settings(interaction)
+
+    async def send_settings(self, interaction: discord.Interaction):
+        config = await self.get_config(interaction.guild_id)
+        if not config:
+            return await interaction.response.send_message("Run `/ticket setup` first.", ephemeral=True)
+        e = discord.Embed(title="Ticket settings", colour=discord.Colour.blurple())
+        e.add_field(name="Staff role", value=f"<@&{config['staff_role_id']}>" if config["staff_role_id"] else "None")
+        e.add_field(name="Transcript channel", value=f"<#{config['log_channel_id']}>" if config["log_channel_id"] else "None")
+        e.add_field(name="Default category", value=f"<#{config['category_id']}>" if config["category_id"] else "None")
+        for t in await self.get_types(interaction.guild_id):
+            qs = await self.get_questions(t["id"])
+            cat = f"<#{t['category_id']}>" if t["category_id"] else "default category"
+            q_text = "\n".join(f"{i}. {q['label']}{'' if q['required'] else ' (optional)'}"
+                               for i, q in enumerate(qs, 1)) or "No form"
+            e.add_field(name=f"{t['emoji'] or ''} {t['label']} · `{t['name']}`".strip(),
+                        value=f"→ {cat}\n{q_text}"[:1024], inline=False)
+        await interaction.response.send_message(embed=e, ephemeral=True)
 
     @app_commands.command(name="close", description="Close the current ticket")
-    async def close_cmd(self, interaction: discord.Interaction):
-        await self.close_ticket(interaction)
+    async def close_cmd(self, interaction: discord.Interaction, reason: str | None = None):
+        await self.close_ticket(interaction, reason)
 
     @app_commands.command(name="add", description="Add a member to this ticket")
     async def add(self, interaction: discord.Interaction, member: discord.Member):
@@ -258,8 +509,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         await interaction.response.send_message(f"Removed {member.mention} from the ticket.")
 
     async def _staff_in_ticket(self, interaction: discord.Interaction) -> bool:
-        ticket = await self.get_ticket(interaction.channel_id)
-        if not ticket:
+        if not await self.open_ticket_row(interaction.channel_id):
             await interaction.response.send_message("Use this inside an open ticket.", ephemeral=True)
             return False
         config = await self.get_config(interaction.guild_id)
@@ -267,6 +517,125 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             await interaction.response.send_message("Only staff can do that.", ephemeral=True)
             return False
         return True
+
+    # ---------- /ticket type ----------
+    @type_group.command(name="add", description="Add a ticket type (a new button on the panel)")
+    @app_commands.describe(name="Short id, e.g. order", category="Category its ticket channels go in",
+                           label="Button text (defaults to the name)", emoji="Optional button emoji")
+    @app_commands.choices(style=STYLE_CHOICES)
+    async def type_add(self, interaction: discord.Interaction, name: str,
+                       category: discord.CategoryChannel | None = None, label: str | None = None,
+                       emoji: str | None = None, style: app_commands.Choice[str] | None = None):
+        name = slug(name)
+        if await self.get_type(interaction.guild_id, name):
+            return await interaction.response.send_message(f"`{name}` already exists. Use `/ticket type edit`.", ephemeral=True)
+        if len(await self.get_types(interaction.guild_id)) >= MAX_TYPES:
+            return await interaction.response.send_message("You can have at most 25 ticket types.", ephemeral=True)
+        await self.db.execute(
+            "INSERT INTO ticket_types (guild_id, name, label, emoji, style, category_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (interaction.guild_id, name, (label or name)[:80], emoji, style.value if style else "secondary",
+             category.id if category else None))
+        if not await self._safe_refresh(interaction):
+            await self.db.execute("DELETE FROM ticket_types WHERE guild_id = ? AND name = ?", (interaction.guild_id, name))
+            return
+        await interaction.response.send_message(
+            f"Added **{label or name}**. Add form questions with `/ticket question add type:{name}`.", ephemeral=True)
+
+    @type_group.command(name="edit", description="Change a ticket type's category, button text, emoji or colour")
+    @app_commands.autocomplete(type=_type_ac)
+    @app_commands.choices(style=STYLE_CHOICES)
+    @app_commands.describe(category="New category for its ticket channels", remove_emoji="Remove the emoji")
+    async def type_edit(self, interaction: discord.Interaction, type: str,
+                        category: discord.CategoryChannel | None = None, label: str | None = None,
+                        emoji: str | None = None, style: app_commands.Choice[str] | None = None,
+                        remove_emoji: bool = False):
+        t = await self.get_type(interaction.guild_id, type)
+        if not t:
+            return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+        new = {
+            "category_id": category.id if category else t["category_id"],
+            "label": (label or t["label"])[:80],
+            "emoji": None if remove_emoji else (emoji or t["emoji"]),
+            "style": style.value if style else t["style"],
+        }
+        await self.db.execute("UPDATE ticket_types SET category_id = ?, label = ?, emoji = ?, style = ? WHERE id = ?",
+                              (new["category_id"], new["label"], new["emoji"], new["style"], t["id"]))
+        if not await self._safe_refresh(interaction):
+            await self.db.execute("UPDATE ticket_types SET category_id = ?, label = ?, emoji = ?, style = ? WHERE id = ?",
+                                  (t["category_id"], t["label"], t["emoji"], t["style"], t["id"]))
+            return
+        cat = f"<#{new['category_id']}>" if new["category_id"] else "the default category"
+        await interaction.response.send_message(
+            f"Updated **{new['label']}**. New tickets go to {cat}. Panels refreshed.", ephemeral=True)
+
+    @type_group.command(name="remove", description="Delete a ticket type and its button")
+    @app_commands.autocomplete(type=_type_ac)
+    async def type_remove(self, interaction: discord.Interaction, type: str):
+        t = await self.get_type(interaction.guild_id, type)
+        if not t:
+            return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+        await self.db.execute("DELETE FROM ticket_types WHERE id = ?", (t["id"],))
+        await self.refresh_panels(interaction.guild)
+        await interaction.response.send_message(f"Removed **{t['label']}** and refreshed panels.", ephemeral=True)
+
+    @type_group.command(name="list", description="List ticket types and their forms")
+    async def type_list(self, interaction: discord.Interaction):
+        await self.send_settings(interaction)
+
+    async def _safe_refresh(self, interaction: discord.Interaction) -> bool:
+        try:
+            await self.build_panel_view(interaction.guild_id)
+            await self.refresh_panels(interaction.guild)
+            return True
+        except (discord.HTTPException, ValueError, TypeError):
+            await interaction.response.send_message("That emoji isn't valid. Nothing was changed.", ephemeral=True)
+            await self.refresh_panels(interaction.guild)
+            return False
+
+    # ---------- /ticket question ----------
+    @question_group.command(name="add", description="Add a form question to a ticket type (max 5)")
+    @app_commands.autocomplete(type=_type_ac)
+    @app_commands.describe(label="The question (max 45 characters)", placeholder="Grey example text, e.g. ex. gcash",
+                           required="Must they answer it?", long="Use a big multi-line box")
+    async def question_add(self, interaction: discord.Interaction, type: str,
+                           label: app_commands.Range[str, 1, 45], placeholder: app_commands.Range[str, 0, 100] | None = None,
+                           required: bool = True, long: bool = False):
+        t = await self.get_type(interaction.guild_id, type)
+        if not t:
+            return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+        if len(await self.get_questions(t["id"])) >= MAX_QUESTIONS:
+            return await interaction.response.send_message("Discord forms can have at most 5 questions.", ephemeral=True)
+        await self.db.execute(
+            "INSERT INTO ticket_questions (type_id, label, placeholder, required, long) VALUES (?, ?, ?, ?, ?)",
+            (t["id"], label, placeholder, int(required), int(long)))
+        await interaction.response.send_message(f"Added “{label}” to **{t['label']}**.", ephemeral=True)
+
+    @question_group.command(name="remove", description="Remove a form question")
+    @app_commands.autocomplete(type=_type_ac)
+    async def question_remove(self, interaction: discord.Interaction, type: str, question: str):
+        t = await self.get_type(interaction.guild_id, type)
+        if not t:
+            return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+        await self.db.execute("DELETE FROM ticket_questions WHERE id = ? AND type_id = ?",
+                              (int(question) if question.isdigit() else -1, t["id"]))
+        await interaction.response.send_message("Question removed.", ephemeral=True)
+
+    @question_remove.autocomplete("question")
+    async def question_ac(self, interaction: discord.Interaction, current: str):
+        t = await self.get_type(interaction.guild_id, getattr(interaction.namespace, "type", "") or "")
+        if not t:
+            return []
+        return [app_commands.Choice(name=q["label"][:100], value=str(q["id"]))
+                for q in await self.get_questions(t["id"]) if current.lower() in q["label"].lower()][:25]
+
+    @question_group.command(name="clear", description="Remove all form questions from a ticket type")
+    @app_commands.autocomplete(type=_type_ac)
+    async def question_clear(self, interaction: discord.Interaction, type: str):
+        t = await self.get_type(interaction.guild_id, type)
+        if not t:
+            return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+        await self.db.execute("DELETE FROM ticket_questions WHERE type_id = ?", (t["id"],))
+        await interaction.response.send_message(f"Cleared the form for **{t['label']}**.", ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:
