@@ -143,6 +143,59 @@ class ConfirmCloseView(discord.ui.View):
         await interaction.response.edit_message(content="Cancelled.", view=None)
 
 
+class BulkCloseView(discord.ui.View):
+    """Ephemeral picker for /ticket bulkclose."""
+
+    def __init__(self, cog: "Tickets", staff: discord.Member, tickets, reason: str | None, config) -> None:
+        super().__init__(timeout=300)
+        self.cog, self.staff, self.tickets, self.reason, self.config = cog, staff, tickets, reason, config
+        options = []
+        for row, channel in tickets[:25]:
+            owner = channel.guild.get_member(row["owner_id"])
+            options.append(discord.SelectOption(label=channel.name[:100], value=str(channel.id),
+                                                description=f"opened by {owner.display_name if owner else row['owner_id']}"[:100]))
+        self.picker = discord.ui.Select(placeholder="Select tickets to close", min_values=1,
+                                        max_values=len(options), options=options)
+        self.picker.callback = self._picked
+        self.add_item(self.picker)
+        self.close_selected.label = "Close selected"
+        self.close_all.label = f"Close all {len(tickets)}"
+
+    async def _picked(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+
+    @discord.ui.button(label="Close selected", style=discord.ButtonStyle.secondary, row=1)
+    async def close_selected(self, interaction: discord.Interaction, _):
+        ids = {int(v) for v in self.picker.values}
+        if not ids:
+            return await interaction.response.send_message("Pick at least one ticket first.", ephemeral=True)
+        await self._run(interaction, [ch for _, ch in self.tickets if ch.id in ids])
+
+    @discord.ui.button(label="Close all", style=discord.ButtonStyle.secondary, row=1)
+    async def close_all(self, interaction: discord.Interaction, _):
+        await self._run(interaction, [ch for _, ch in self.tickets])
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=1)
+    async def cancel(self, interaction: discord.Interaction, _):
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled.", view=None)
+
+    async def _run(self, interaction: discord.Interaction, channels: list[discord.TextChannel]) -> None:
+        self.stop()
+        await interaction.response.edit_message(content=f"Closing {len(channels)} ticket(s)…", view=None)
+        done = 0
+        for ch in channels:
+            if not await self.cog.open_ticket_row(ch.id):
+                continue  # already closed by someone else
+            try:
+                await ch.send("closing ticket and saving the transcript…")
+            except discord.HTTPException:
+                pass
+            await self.cog.finish_close(ch, self.staff, self.reason, self.config, delay=1)
+            done += 1
+        await interaction.edit_original_response(content=f"Closed {done} ticket(s). Transcripts are in the transcript channel.")
+
+
 # ----------------------------------------------------------------- modals --
 class TicketFormModal(discord.ui.Modal):
     def __init__(self, cog: "Tickets", ttype, questions) -> None:
@@ -363,11 +416,16 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             await channel.send("closing ticket and saving the transcript…")
         else:
             await interaction.response.send_message("closing ticket and saving the transcript…")
+        await self.finish_close(channel, interaction.user, reason, config, delay=5)
+
+    async def finish_close(self, channel: discord.TextChannel, closer: discord.Member, reason: str | None,
+                           config, *, delay: float) -> None:
+        """Mark closed, post transcript + DM, then delete the channel."""
         await self.db.execute(
             "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ? WHERE channel_id = ?",
-            (interaction.user.id, int(time.time()), reason, channel.id))
+            (closer.id, int(time.time()), reason, channel.id))
         ticket = await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (channel.id,))
-        guild = interaction.guild
+        guild = channel.guild
         opener = guild.get_member(ticket["owner_id"])
         if opener is None:
             try:
@@ -380,7 +438,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         log_channel = guild.get_channel(config["log_channel_id"]) if config and config["log_channel_id"] else None
         if log_channel:
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=interaction.user, filename=filename)
+                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename)
                 view = await self.closed_layout(ticket, filename=filename, edit_button=True)
                 msg = await log_channel.send(view=view, file=file, allowed_mentions=discord.AllowedMentions.none())
                 await self.db.execute(
@@ -392,16 +450,16 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         # DM copy for the opener
         if opener:
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=interaction.user, filename=filename)
+                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename)
                 view = await self.closed_layout(ticket, filename=filename)
                 view.children[0].add_item(discord.ui.TextDisplay(f"-# from {guild.name}"))
                 await opener.send(view=view, file=file)
             except discord.HTTPException:
                 pass  # DMs closed
 
-        await asyncio.sleep(5)
+        await asyncio.sleep(delay)
         try:
-            await channel.delete(reason=f"Ticket closed by {interaction.user}")
+            await channel.delete(reason=f"Ticket closed by {closer}")
         except discord.HTTPException:
             pass
 
@@ -518,6 +576,37 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
     @app_commands.command(name="close", description="Close the current ticket")
     async def close_cmd(self, interaction: discord.Interaction, reason: str | None = None):
         await self.close_ticket(interaction, reason)
+
+    @app_commands.command(name="bulkclose", description="Close several open tickets at once")
+    @app_commands.default_permissions(manage_channels=True)
+    @app_commands.autocomplete(type=_type_ac)
+    @app_commands.describe(type="Only tickets of this type", member="Only tickets opened by this member",
+                           reason="Reason saved on every closed ticket (optional)")
+    async def bulkclose(self, interaction: discord.Interaction, type: str | None = None,
+                        member: discord.Member | None = None, reason: str | None = None):
+        config = await self.get_config(interaction.guild_id)
+        if not is_staff(interaction.user, config["staff_role_id"] if config else None):
+            return await interaction.response.send_message("Only staff and admins can close tickets.", ephemeral=True)
+        sql, params = "SELECT * FROM tickets WHERE guild_id = ? AND closed = 0", [interaction.guild_id]
+        if type:
+            t = await self.get_type(interaction.guild_id, type)
+            if not t:
+                return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
+            sql += " AND type_id = ?"; params.append(t["id"])
+        if member:
+            sql += " AND owner_id = ?"; params.append(member.id)
+        rows = await self.db.fetchall(sql + " ORDER BY number", tuple(params))
+        tickets = [(r, ch) for r in rows if isinstance(ch := interaction.guild.get_channel(r["channel_id"]), discord.TextChannel)]
+        # forget tickets whose channel was deleted by hand
+        for r in rows:
+            if not interaction.guild.get_channel(r["channel_id"]):
+                await self.db.execute("UPDATE tickets SET closed = 1 WHERE channel_id = ?", (r["channel_id"],))
+        if not tickets:
+            return await interaction.response.send_message("No open tickets match that.", ephemeral=True)
+        view = BulkCloseView(self, interaction.user, tickets, reason, config)
+        await interaction.response.send_message(
+            f"**{len(tickets)}** open ticket(s) found. Pick which to close, or close them all.",
+            view=view, ephemeral=True)
 
     @app_commands.command(name="add", description="Add a member to this ticket")
     async def add(self, interaction: discord.Interaction, member: discord.Member):

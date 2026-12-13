@@ -67,6 +67,7 @@ Quick start:
 | `/ticket question add type label [placeholder] [required] [long]` | Adds a form question (max 5 per type) |
 | `/ticket question remove type question` · `/ticket question clear type` | Edit the form |
 | `/ticket close [reason]` · `/ticket add member` · `/ticket remove member` | Use inside a ticket |
+| `/ticket bulkclose [type] [member] [reason]` | Close many tickets at once: pick from a list (up to 25) or close every match. Each still gets a transcript |
 
 How it works: a member presses a button → fills in the form → a private channel like `order．0012` is created in that type's category, showing their answers (question in bold, answer underneath) with a #FEE3FF accent, and grey **Claim** and **Close** buttons. Only staff and admins can close tickets, and closing only asks to confirm; staff can add a reason afterwards with **Edit Reason** (or use `/ticket close reason:`). The **transcript channel** then gets a "Ticket Closed" log (ID, opener, closer, open time, claimer, type, reason) with the HTML transcript attached and an **Edit Reason** button. The opener also gets the transcript by DM. Download the `.html` file and open it in a browser to read it.
 
