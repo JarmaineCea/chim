@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import asyncio
-import datetime
+import logging
 import re
 import time
 
@@ -17,10 +17,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.panels import STYLE_CHOICES, STYLES
 from utils.transcript import build_transcript
 
+log = logging.getLogger("tickets")
+
 MAX_TYPES = 25
+OPEN_COLOUR = 0xFEE3FF          # accent colour of the "ticket opened" card
+NAME_SEP = "\uff0e"            # fullwidth dot: channels look like order．0001
 MAX_QUESTIONS = 5
 
 # The preset that matches the order / report / other panel
@@ -96,19 +99,43 @@ class EditReasonButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tic
         await interaction.response.send_modal(EditReasonModal(cog, self.channel_id, row["reason"]))
 
 
-class TicketControlsView(discord.ui.View):
-    """Claim / Close buttons inside every ticket channel (persistent)."""
-
+class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:claim"):
     def __init__(self) -> None:
-        super().__init__(timeout=None)
+        super().__init__(discord.ui.Button(label="Claim", emoji="🙋", style=discord.ButtonStyle.secondary,
+                                           custom_id="ticket:claim"))
 
-    @discord.ui.button(label="Claim", emoji="🙋", style=discord.ButtonStyle.success, custom_id="ticket:claim")
-    async def claim(self, interaction: discord.Interaction, _):
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls()
+
+    async def callback(self, interaction: discord.Interaction) -> None:
         await tickets_cog(interaction).claim_ticket(interaction)
 
-    @discord.ui.button(label="Close", emoji="🔒", style=discord.ButtonStyle.danger, custom_id="ticket:close")
-    async def close(self, interaction: discord.Interaction, _):
-        await interaction.response.send_modal(CloseModal(tickets_cog(interaction)))
+
+class CloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:close"):
+    def __init__(self) -> None:
+        super().__init__(discord.ui.Button(label="Close", emoji="🔒", style=discord.ButtonStyle.secondary,
+                                           custom_id="ticket:close"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls()
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message("Close this ticket?", view=ConfirmCloseView(), ephemeral=True)
+
+
+class ConfirmCloseView(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=60)
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.secondary)
+    async def confirm(self, interaction: discord.Interaction, _):
+        await tickets_cog(interaction).close_ticket(interaction, None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, _):
+        await interaction.response.edit_message(content="Cancelled.", view=None)
 
 
 # ----------------------------------------------------------------- modals --
@@ -133,18 +160,6 @@ class TicketFormModal(discord.ui.Modal):
         await self.cog.create_ticket(interaction, self.ttype, answers)
 
 
-class CloseModal(discord.ui.Modal, title="Close ticket"):
-    reason = discord.ui.TextInput(label="Reason (optional)", required=False, max_length=500,
-                                  style=discord.TextStyle.paragraph, placeholder="ex. order completed")
-
-    def __init__(self, cog: "Tickets") -> None:
-        super().__init__()
-        self.cog = cog
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        await self.cog.close_ticket(interaction, self.reason.value.strip() or None)
-
-
 class EditReasonModal(discord.ui.Modal, title="Edit reason"):
     def __init__(self, cog: "Tickets", channel_id: int, current: str | None) -> None:
         super().__init__()
@@ -157,7 +172,9 @@ class EditReasonModal(discord.ui.Modal, title="Edit reason"):
         await self.cog.db.execute("UPDATE tickets SET reason = ? WHERE channel_id = ?",
                                   (self.reason.value.strip(), self.channel_id))
         row = await self.cog.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (self.channel_id,))
-        await interaction.response.edit_message(embed=await self.cog.closed_embed(row))
+        filename = interaction.message.attachments[0].filename if interaction.message.attachments else None
+        await interaction.response.edit_message(
+            view=await self.cog.closed_layout(row, filename=filename, edit_button=True))
 
 
 # -------------------------------------------------------------------- cog --
@@ -174,8 +191,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         self._lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
-        self.bot.add_view(TicketControlsView())
-        self.bot.add_dynamic_items(OpenTicketButton, EditReasonButton)
+        self.bot.add_dynamic_items(OpenTicketButton, EditReasonButton, ClaimButton, CloseButton)
 
     # ---------- data helpers ----------
     async def get_config(self, guild_id: int):
@@ -197,8 +213,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
     async def build_panel_view(self, guild_id: int) -> discord.ui.View:
         view = discord.ui.View(timeout=None)
         for t in await self.get_types(guild_id):
-            view.add_item(OpenTicketButton(t["id"], t["label"], t["emoji"],
-                                           STYLES.get(t["style"], discord.ButtonStyle.secondary)))
+            view.add_item(OpenTicketButton(t["id"], t["label"], t["emoji"], discord.ButtonStyle.secondary))
         return view
 
     async def refresh_panels(self, guild: discord.Guild) -> int:
@@ -217,19 +232,29 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 pass  # can't see that channel anymore
         return updated
 
-    async def closed_embed(self, t) -> discord.Embed:
+    async def closed_layout(self, t, *, filename: str | None = None,
+                            edit_button: bool = False) -> discord.ui.LayoutView:
+        """The 'ticket closed' card used in the transcript channel and the DM."""
         ttype = await self.db.fetchone("SELECT label FROM ticket_types WHERE id = ?", (t["type_id"],)) if t["type_id"] else None
-        e = discord.Embed(title="Ticket Closed", colour=discord.Colour.green())
-        e.add_field(name="🆔 Ticket ID", value=str(t["number"]))
-        e.add_field(name="✅ Opened By", value=f"<@{t['owner_id']}>")
-        e.add_field(name="🔒 Closed By", value=f"<@{t['closed_by']}>" if t["closed_by"] else "Unknown")
-        e.add_field(name="🕒 Open Time", value=f"<t:{t['opened_ts']}:f>" if t["opened_ts"] else "Unknown")
-        e.add_field(name="🙋 Claimed By", value=f"<@{t['claimed_by']}>" if t["claimed_by"] else "Not claimed")
-        e.add_field(name="🏷️ Type", value=ttype["label"] if ttype else "Unknown")
-        e.add_field(name="❓ Reason", value=t["reason"] or "No reason specified", inline=False)
-        if t["closed_ts"]:
-            e.timestamp = datetime.datetime.fromtimestamp(t["closed_ts"], tz=datetime.timezone.utc)
-        return e
+        lines = [
+            "### 🔒 ticket closed",
+            f"• **ticket id:** {t['number']:04d}",
+            f"• **type:** {ttype['label'] if ttype else 'unknown'}",
+            f"• **opened by:** <@{t['owner_id']}>",
+            f"• **closed by:** " + (f"<@{t['closed_by']}>" if t["closed_by"] else "unknown"),
+            f"• **claimed by:** " + (f"<@{t['claimed_by']}>" if t["claimed_by"] else "not claimed"),
+            f"• **opened:** " + (f"<t:{t['opened_ts']}:f>" if t["opened_ts"] else "unknown"),
+            f"• **closed:** " + (f"<t:{t['closed_ts']}:f>" if t["closed_ts"] else "unknown"),
+            f"• **reason:** {t['reason'] or 'no reason specified'}",
+        ]
+        container = discord.ui.Container(discord.ui.TextDisplay("\n".join(lines)))
+        if filename:
+            container.add_item(discord.ui.File(f"attachment://{filename}"))
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(container)
+        if edit_button:
+            view.add_item(discord.ui.ActionRow(EditReasonButton(t["channel_id"])))
+        return view
 
     # ---------- opening ----------
     async def start_open(self, interaction: discord.Interaction, type_id: int) -> None:
@@ -285,7 +310,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 category = None
             try:
                 channel = await guild.create_text_channel(
-                    name=f"{slug(ttype['name'])}-{number:04d}", category=category, overwrites=overwrites,
+                    name=f"{slug(ttype['name'])}{NAME_SEP}{number:04d}", category=category, overwrites=overwrites,
                     topic=f"{ttype['label']} ticket for {user} ({user.id})", reason=f"Ticket opened by {user}")
             except discord.Forbidden:
                 return await interaction.followup.send(
@@ -293,23 +318,25 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             except discord.HTTPException:
                 # usually: the category is full (50 channels max) — fall back to no category
                 channel = await guild.create_text_channel(
-                    name=f"{slug(ttype['name'])}-{number:04d}", overwrites=overwrites,
+                    name=f"{slug(ttype['name'])}{NAME_SEP}{number:04d}", overwrites=overwrites,
                     topic=f"{ttype['label']} ticket for {user} ({user.id})", reason=f"Ticket opened by {user}")
 
             await self.db.execute(
                 "INSERT INTO tickets (channel_id, guild_id, owner_id, number, type_id, opened_ts) VALUES (?, ?, ?, ?, ?, ?)",
                 (channel.id, guild.id, user.id, number, ttype["id"], int(time.time())))
 
-        embed = discord.Embed(
-            title=f"{ttype['label']} ticket · #{number:04d}",
-            description=f"Hi {user.mention}! A staff member will be with you soon.",
-            colour=discord.Colour.blurple())
-        for label, value in answers:
-            embed.add_field(name=label, value=value or "—", inline=False)
-        embed.set_footer(text="Press Close when your concern is resolved.")
+        lines = [f"### 🎫 {ttype['label']} ticket {NAME_SEP} {number:04d}",
+                 f"hi {user.mention}! a staff member will be with you soon."]
+        if answers:
+            lines.append("")
+            lines += [f"• **{label}:** {value or '—'}" for label, value in answers]
+        lines.append("\n-# press close when your concern is resolved.")
         ping = f"{user.mention} {staff_role.mention}" if staff_role else user.mention
-        await channel.send(content=ping, embed=embed, view=TicketControlsView(),
-                           allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(discord.ui.TextDisplay(ping))
+        view.add_item(discord.ui.Container(discord.ui.TextDisplay("\n".join(lines)), accent_colour=OPEN_COLOUR))
+        view.add_item(discord.ui.ActionRow(ClaimButton(), CloseButton()))
+        await channel.send(view=view, allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         await interaction.followup.send(f"Your ticket has been created: {channel.mention}", ephemeral=True)
 
     # ---------- claim / close ----------
@@ -324,8 +351,10 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             return await interaction.response.send_message(f"Already claimed by <@{ticket['claimed_by']}>.", ephemeral=True)
         await self.db.execute("UPDATE tickets SET claimed_by = ? WHERE channel_id = ?",
                               (interaction.user.id, interaction.channel_id))
-        await interaction.response.send_message(embed=discord.Embed(
-            description=f"🙋 {interaction.user.mention} has claimed this ticket.", colour=discord.Colour.green()))
+        view = discord.ui.LayoutView()
+        view.add_item(discord.ui.Container(discord.ui.TextDisplay(
+            f"🙋 {interaction.user.mention} has claimed this ticket.")))
+        await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
     async def close_ticket(self, interaction: discord.Interaction, reason: str | None) -> None:
         channel = interaction.channel
@@ -337,7 +366,12 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         if interaction.user.id != ticket["owner_id"] and not is_staff(interaction.user, staff_id):
             return await interaction.response.send_message("Only the ticket owner or staff can close this.", ephemeral=True)
 
-        await interaction.response.send_message("🔒 Closing ticket and saving the transcript…")
+        if interaction.message is not None and interaction.message.flags.ephemeral:
+            # pressed "Close" on the confirm prompt
+            await interaction.response.edit_message(content="Closing…", view=None)
+            await channel.send("🔒 closing ticket and saving the transcript…")
+        else:
+            await interaction.response.send_message("🔒 closing ticket and saving the transcript…")
         await self.db.execute(
             "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ? WHERE channel_id = ?",
             (interaction.user.id, int(time.time()), reason, channel.id))
@@ -349,28 +383,28 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 opener = await self.bot.fetch_user(ticket["owner_id"])
             except discord.HTTPException:
                 opener = None
-        embed = await self.closed_embed(ticket)
+        filename = f"transcript-{ticket['number']:04d}.html"
 
-        # Transcript channel: summary + file + Edit Reason button
+        # Transcript channel: summary card + file + Edit Reason button
         log_channel = guild.get_channel(config["log_channel_id"]) if config and config["log_channel_id"] else None
         if log_channel:
-            view = discord.ui.View(timeout=None)
-            view.add_item(EditReasonButton(channel.id))
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
-                msg = await log_channel.send(embed=embed, file=file, view=view)
+                file = await build_transcript(channel, opener=opener, closed_by=interaction.user, filename=filename)
+                view = await self.closed_layout(ticket, filename=filename, edit_button=True)
+                msg = await log_channel.send(view=view, file=file, allowed_mentions=discord.AllowedMentions.none())
                 await self.db.execute(
                     "UPDATE tickets SET transcript_channel_id = ?, transcript_message_id = ? WHERE channel_id = ?",
                     (log_channel.id, msg.id, channel.id))
-            except discord.HTTPException:
-                pass
+            except discord.HTTPException as e:
+                log.warning("Couldn't post transcript: %s", e)
 
         # DM copy for the opener
         if opener:
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=interaction.user)
-                await opener.send(content=f"Your ticket in **{guild.name}** was closed. Here's your transcript:",
-                                  embed=embed, file=file)
+                file = await build_transcript(channel, opener=opener, closed_by=interaction.user, filename=filename)
+                view = await self.closed_layout(ticket, filename=filename)
+                view.children[0].add_item(discord.ui.TextDisplay(f"-# from {guild.name}"))
+                await opener.send(view=view, file=file)
             except discord.HTTPException:
                 pass  # DMs closed
 
@@ -447,10 +481,11 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             return await interaction.response.send_message(
                 "There are no ticket types yet. Run `/ticket preset` or `/ticket type add` first.", ephemeral=True)
         view = await self.build_panel_view(interaction.guild_id)
-        embed = discord.Embed(title=title, description=message.replace("\\n", "\n"),
-                              colour=discord.Colour.blurple()) if message else None
+        text = message.replace("\\n", "\n") if message else None
+        if text and title:
+            text = f"**{title}**\n{text}"
         try:
-            msg = await channel.send(embed=embed, view=view) if embed else await channel.send(view=view)
+            msg = await channel.send(content=text, view=view) if text else await channel.send(view=view)
         except discord.Forbidden:
             return await interaction.response.send_message(f"I can't post in {channel.mention}.", ephemeral=True)
         except discord.HTTPException:
@@ -522,10 +557,9 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
     @type_group.command(name="add", description="Add a ticket type (a new button on the panel)")
     @app_commands.describe(name="Short id, e.g. order", category="Category its ticket channels go in",
                            label="Button text (defaults to the name)", emoji="Optional button emoji")
-    @app_commands.choices(style=STYLE_CHOICES)
     async def type_add(self, interaction: discord.Interaction, name: str,
                        category: discord.CategoryChannel | None = None, label: str | None = None,
-                       emoji: str | None = None, style: app_commands.Choice[str] | None = None):
+                       emoji: str | None = None):
         name = slug(name)
         if await self.get_type(interaction.guild_id, name):
             return await interaction.response.send_message(f"`{name}` already exists. Use `/ticket type edit`.", ephemeral=True)
@@ -533,7 +567,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             return await interaction.response.send_message("You can have at most 25 ticket types.", ephemeral=True)
         await self.db.execute(
             "INSERT INTO ticket_types (guild_id, name, label, emoji, style, category_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (interaction.guild_id, name, (label or name)[:80], emoji, style.value if style else "secondary",
+            (interaction.guild_id, name, (label or name)[:80], emoji, "secondary",
              category.id if category else None))
         if not await self._safe_refresh(interaction):
             await self.db.execute("DELETE FROM ticket_types WHERE guild_id = ? AND name = ?", (interaction.guild_id, name))
@@ -541,14 +575,12 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         await interaction.response.send_message(
             f"Added **{label or name}**. Add form questions with `/ticket question add type:{name}`.", ephemeral=True)
 
-    @type_group.command(name="edit", description="Change a ticket type's category, button text, emoji or colour")
+    @type_group.command(name="edit", description="Change a ticket type's category, button text or emoji")
     @app_commands.autocomplete(type=_type_ac)
-    @app_commands.choices(style=STYLE_CHOICES)
     @app_commands.describe(category="New category for its ticket channels", remove_emoji="Remove the emoji")
     async def type_edit(self, interaction: discord.Interaction, type: str,
                         category: discord.CategoryChannel | None = None, label: str | None = None,
-                        emoji: str | None = None, style: app_commands.Choice[str] | None = None,
-                        remove_emoji: bool = False):
+                        emoji: str | None = None, remove_emoji: bool = False):
         t = await self.get_type(interaction.guild_id, type)
         if not t:
             return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
@@ -556,7 +588,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             "category_id": category.id if category else t["category_id"],
             "label": (label or t["label"])[:80],
             "emoji": None if remove_emoji else (emoji or t["emoji"]),
-            "style": style.value if style else t["style"],
+            "style": "secondary",
         }
         await self.db.execute("UPDATE ticket_types SET category_id = ?, label = ?, emoji = ?, style = ? WHERE id = ?",
                               (new["category_id"], new["label"], new["emoji"], new["style"], t["id"]))

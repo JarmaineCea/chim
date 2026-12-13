@@ -52,7 +52,7 @@ Admin commands are hidden from members who don't have the needed permission. You
 Quick start:
 1. `/ticket setup staff_role transcript_channel [default_category]`
 2. `/ticket preset [order_category] [report_category] [other_category]`: creates the **order / report / other** buttons, each with its form
-3. Write your panel text as a normal message (as yourself), then run `/ticket panel channel` to post the buttons under it. Or add `message:` to have the bot post the text too.
+3. `/ticket panel channel [message]`: posts the grey ticket buttons. With `message:` the bot posts your panel text as a plain message (use `\n` for new lines); without it, you post the text yourself and the bot posts just the buttons under it.
 
 | Command | What it does |
 |---|---|
@@ -61,14 +61,14 @@ Quick start:
 | `/ticket panel channel [message] [title]` | Posts the ticket buttons |
 | `/ticket refresh` | Updates posted panels (happens automatically when you edit types) |
 | `/ticket settings` | Shows all settings, types, categories and questions |
-| `/ticket type add name [category] [label] [emoji] [style]` | Adds a new button |
-| `/ticket type edit type [category] [label] [emoji] [style]` | **Change which category a type's tickets go to**, or its button text, emoji or colour |
+| `/ticket type add name [category] [label] [emoji]` | Adds a new button |
+| `/ticket type edit type [category] [label] [emoji]` | **Change which category a type's tickets go to**, or its button text or emoji |
 | `/ticket type remove type` · `/ticket type list` | Remove or list types |
 | `/ticket question add type label [placeholder] [required] [long]` | Adds a form question (max 5 per type) |
 | `/ticket question remove type question` · `/ticket question clear type` | Edit the form |
 | `/ticket close [reason]` · `/ticket add member` · `/ticket remove member` | Use inside a ticket |
 
-How it works: a member presses a button → fills in the form → a private channel like `order-0012` is created in that type's category, showing their answers, with **Claim** and **Close** buttons. Closing asks for an optional reason. The **transcript channel** then gets a "Ticket Closed" log (ID, opener, closer, open time, claimer, type, reason) with the HTML transcript attached and an **Edit Reason** button. The opener also gets the transcript by DM. Download the `.html` file and open it in a browser to read it.
+How it works: a member presses a button → fills in the form → a private channel like `order．0012` is created in that type's category, showing their answers in a card with a #FEE3FF accent, with grey **Claim** and **Close** buttons. Closing only asks you to confirm; staff can add a reason afterwards with **Edit Reason** (or use `/ticket close reason:`). The **transcript channel** then gets a "Ticket Closed" log (ID, opener, closer, open time, claimer, type, reason) with the HTML transcript attached and an **Edit Reason** button. The opener also gets the transcript by DM. Download the `.html` file and open it in a browser to read it.
 
 ### Welcome and auto-role
 | Command | What it does |

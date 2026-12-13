@@ -30,7 +30,8 @@ def _esc(text: str | None) -> str:
 
 
 async def build_transcript(channel: discord.TextChannel, *, opener: discord.abc.User | None = None,
-                           closed_by: discord.abc.User | None = None) -> discord.File:
+                           closed_by: discord.abc.User | None = None,
+                           filename: str | None = None) -> discord.File:
     rows: list[str] = []
     count = 0
     async for m in channel.history(limit=None, oldest_first=True):
@@ -70,4 +71,4 @@ async def build_transcript(channel: discord.TextChannel, *, opener: discord.abc.
         f"<style>{CSS}</style></head><body><header><h1>#{_esc(channel.name)}</h1>{''.join(meta)}</header>"
         f'<div class="msgs">{"".join(rows)}</div></body></html>'
     )
-    return discord.File(io.BytesIO(doc.encode("utf-8")), filename=f"transcript-{channel.name}.html")
+    return discord.File(io.BytesIO(doc.encode("utf-8")), filename=filename or f"transcript-{channel.id}.html")
