@@ -269,12 +269,6 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         if not config or not ttype:
             return await interaction.response.send_message(
                 "This ticket button isn't set up. Please tell a staff member.", ephemeral=True)
-        existing = await self.db.fetchone(
-            "SELECT channel_id FROM tickets WHERE guild_id = ? AND owner_id = ? AND type_id = ? AND closed = 0",
-            (interaction.guild_id, interaction.user.id, type_id))
-        if existing and interaction.guild.get_channel(existing["channel_id"]):
-            return await interaction.response.send_message(
-                f"You already have an open **{ttype['label']}** ticket: <#{existing['channel_id']}>", ephemeral=True)
 
         questions = await self.get_questions(type_id)
         if questions:
@@ -287,14 +281,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         await interaction.response.defer(ephemeral=True, thinking=True)
         config = await self.get_config(guild.id)
 
-        async with self._lock:  # stops double submits creating two tickets
-            existing = await self.db.fetchone(
-                "SELECT channel_id FROM tickets WHERE guild_id = ? AND owner_id = ? AND type_id = ? AND closed = 0",
-                (guild.id, user.id, ttype["id"]))
-            if existing and guild.get_channel(existing["channel_id"]):
-                return await interaction.followup.send(
-                    f"You already have an open ticket: <#{existing['channel_id']}>", ephemeral=True)
-
+        async with self._lock:  # keeps ticket numbers unique
             await self.db.execute("UPDATE ticket_config SET counter = counter + 1 WHERE guild_id = ?", (guild.id,))
             number = (await self.get_config(guild.id))["counter"]
 

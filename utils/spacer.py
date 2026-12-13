@@ -8,7 +8,7 @@ import zlib
 
 import discord
 
-WIDTH, HEIGHT = 1000, 1
+WIDTH, HEIGHT = 230, 1  # card width in pixels: raise or lower to resize
 
 
 def _png(width: int, height: int) -> bytes:
