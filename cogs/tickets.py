@@ -17,6 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.spacer import widen
 from utils.transcript import build_transcript
 
 log = logging.getLogger("tickets")
@@ -338,7 +339,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         view = discord.ui.View(timeout=None)
         view.add_item(ClaimButton())
         view.add_item(CloseButton())
-        await channel.send(content=ping, embed=embed, view=view,
+        await channel.send(content=ping, embed=embed, view=view, file=widen(embed),
                            allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         await interaction.followup.send(f"Your ticket has been created: {channel.mention}", ephemeral=True)
 
