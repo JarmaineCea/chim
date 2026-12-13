@@ -579,34 +579,40 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
 
     @app_commands.command(name="bulkclose", description="Close several open tickets at once")
     @app_commands.default_permissions(manage_channels=True)
-    @app_commands.autocomplete(type=_type_ac)
-    @app_commands.describe(type="Only tickets of this type", member="Only tickets opened by this member",
-                           reason="Reason saved on every closed ticket (optional)")
-    async def bulkclose(self, interaction: discord.Interaction, type: str | None = None,
-                        member: discord.Member | None = None, reason: str | None = None):
+    async def bulkclose(self, interaction: discord.Interaction):
         config = await self.get_config(interaction.guild_id)
         if not is_staff(interaction.user, config["staff_role_id"] if config else None):
             return await interaction.response.send_message("Only staff and admins can close tickets.", ephemeral=True)
-        sql, params = "SELECT * FROM tickets WHERE guild_id = ? AND closed = 0", [interaction.guild_id]
-        if type:
-            t = await self.get_type(interaction.guild_id, type)
-            if not t:
-                return await interaction.response.send_message("No ticket type with that name.", ephemeral=True)
-            sql += " AND type_id = ?"; params.append(t["id"])
-        if member:
-            sql += " AND owner_id = ?"; params.append(member.id)
-        rows = await self.db.fetchall(sql + " ORDER BY number", tuple(params))
+        rows = await self.db.fetchall("SELECT * FROM tickets WHERE guild_id = ? AND closed = 0 ORDER BY number",
+                                      (interaction.guild_id,))
         tickets = [(r, ch) for r in rows if isinstance(ch := interaction.guild.get_channel(r["channel_id"]), discord.TextChannel)]
         # forget tickets whose channel was deleted by hand
         for r in rows:
             if not interaction.guild.get_channel(r["channel_id"]):
                 await self.db.execute("UPDATE tickets SET closed = 1 WHERE channel_id = ?", (r["channel_id"],))
         if not tickets:
-            return await interaction.response.send_message("No open tickets match that.", ephemeral=True)
-        view = BulkCloseView(self, interaction.user, tickets, reason, config)
+            return await interaction.response.send_message("There are no open tickets.", ephemeral=True)
+        view = BulkCloseView(self, interaction.user, tickets, None, config)
         await interaction.response.send_message(
             f"**{len(tickets)}** open ticket(s) found. Pick which to close, or close them all.",
             view=view, ephemeral=True)
+
+    @app_commands.command(name="rename", description="Rename this ticket channel")
+    @app_commands.describe(name="New channel name")
+    async def rename(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 100]):
+        if not await self._staff_in_ticket(interaction):
+            return
+        old = interaction.channel.name
+        await interaction.response.defer()
+        try:
+            await asyncio.wait_for(
+                interaction.channel.edit(name=name, reason=f"Ticket renamed by {interaction.user}"), timeout=10)
+        except asyncio.TimeoutError:
+            return await interaction.followup.send(
+                "Discord only allows renaming a channel twice every 10 minutes. Try again in a few minutes.")
+        except discord.HTTPException:
+            return await interaction.followup.send("Discord didn't accept that name. Try a different one.")
+        await interaction.followup.send(f"Renamed `{old}` to `{interaction.channel.name}`.")
 
     @app_commands.command(name="add", description="Add a member to this ticket")
     async def add(self, interaction: discord.Interaction, member: discord.Member):
