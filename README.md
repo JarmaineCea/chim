@@ -1,0 +1,116 @@
+# Discord Bot
+
+An all-in-one Discord bot written in Python (discord.py 2.x). It has:
+
+- 🎫 **Tickets** with Claim/Close buttons and HTML transcripts (sent to a log channel and DMed to the opener)
+- 👋 **Welcome messages** (plus an optional welcome DM)
+- 🏷️ **Role assignment**: auto-role on join and button role panels
+- 💬 **Auto responders**
+- 🔘 **Button responders**: buttons that reply privately and can link to another channel
+- 📢 **Send messages** to any channel, plain or as an embed
+- ✉️ **DMs** to one member or a whole role
+
+All settings are configured with slash commands and saved in SQLite. Buttons keep working after restarts.
+
+---
+
+## 1. Create the bot on Discord
+
+1. Go to <https://discord.com/developers/applications> → **New Application**.
+2. Open **Bot** → **Reset Token** → copy the token (you'll need it in step 2).
+3. On the same page, turn on these **Privileged Gateway Intents**:
+   - **Server Members Intent** (welcome, auto-role, /dmrole)
+   - **Message Content Intent** (auto responders, transcripts)
+4. Open **OAuth2 → URL Generator**:
+   - Scopes: `bot`, `applications.commands`
+   - Bot permissions: `Manage Roles`, `Manage Channels`, `View Channels`, `Send Messages`,
+     `Embed Links`, `Attach Files`, `Read Message History`, `Mention Everyone` (to ping the staff role)
+   - Open the generated URL and invite the bot to your server.
+5. In **Server Settings → Roles**, drag the bot's role **above** any role it should hand out.
+
+## 2. Run it
+
+Requires Python 3.10+.
+
+```bash
+git clone <your-repo-url>
+cd discord-bot
+python -m venv .venv
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env    # then paste your token into .env
+python bot.py
+```
+
+Tip: set `DEV_GUILD_ID` in `.env` to your server's ID while testing so commands show up instantly.
+
+## 3. Commands
+
+Admin commands are hidden from members who don't have the needed permission. You can change who sees them in **Server Settings → Integrations → your bot**.
+
+### Tickets
+| Command | What it does |
+|---|---|
+| `/ticket setup channel staff_role log_channel [category] [title] [description]` | Posts the "Open Ticket" panel and saves settings |
+| `/ticket close` | Close the current ticket (same as the Close button) |
+| `/ticket add member` / `/ticket remove member` | Add or remove someone from a ticket |
+
+Each ticket is a private channel for the opener and the staff role. **Close** saves an HTML transcript, posts it in the log channel, DMs it to the opener, then deletes the channel.
+
+### Welcome and auto-role
+| Command | What it does |
+|---|---|
+| `/welcome set channel [message]` | Set the welcome channel and message |
+| `/welcome dm [message]` | DM new members (run it with no message to turn it off) |
+| `/welcome test` · `/welcome disable` | Preview or turn off |
+| `/autorole add role` · `remove` · `list` | Roles given automatically on join |
+
+Placeholders: `{mention}` `{user}` `{server}` `{count}`. Use `\n` for a new line.
+
+### Role buttons
+| Command | What it does |
+|---|---|
+| `/rolepanel create channel [title] [description]` | Posts an empty role panel |
+| `/rolepanel addrole panel role [label] [emoji] [style]` | Adds a button that toggles the role |
+| `/rolepanel removebutton panel button` | Removes a button |
+
+### Auto responders
+| Command | What it does |
+|---|---|
+| `/autoresponder add trigger response [match]` | `match`: contains (default), exact, or starts with |
+| `/autoresponder remove trigger` · `list` | Manage them |
+
+Responses support `{mention}` `{user}` `{server}`.
+
+### Button responders
+| Command | What it does |
+|---|---|
+| `/buttonpanel create channel [title] [description]` | Posts an empty button panel |
+| `/buttonpanel addbutton panel label response [redirect_channel] [emoji] [style]` | Clicking the button privately replies with `response`; if `redirect_channel` is set, the reply includes a **Go to #channel** button |
+| `/buttonpanel removebutton panel button` | Removes a button |
+
+### Messaging
+| Command | What it does |
+|---|---|
+| `/send channel message [embed] [title] [colour]` | Sends a message as the bot |
+| `/dm member message [embed] [title]` | DMs one member |
+| `/dmrole role message [title]` | DMs everyone with a role (admins only; sends one every 1.5s) |
+
+## 4. Hosting 24/7
+
+`python bot.py` only runs while your computer is on. To keep it online, run it on a VPS (Oracle Cloud free tier, Hetzner, DigitalOcean) or on a bot host. If your host wipes files on redeploy (for example Railway or Render without a volume), point `DATABASE_PATH` at a persistent volume, or your settings will reset.
+
+## Project layout
+
+```
+bot.py               entry point, loads cogs, syncs slash commands
+db.py                SQLite schema + helpers
+cogs/tickets.py      ticket system
+cogs/welcome.py      welcome messages + auto-role
+cogs/roles.py        button role panels
+cogs/autoresponder.py
+cogs/buttons.py      button responders
+cogs/messaging.py    /send, /dm, /dmrole
+utils/panels.py      shared, restart-safe panel buttons
+utils/transcript.py  HTML transcript builder
+```
