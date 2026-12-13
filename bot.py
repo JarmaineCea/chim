@@ -21,6 +21,7 @@ COGS = [
     "cogs.autoresponder",
     "cogs.buttons",
     "cogs.messaging",
+    "cogs.queue",
 ]
 
 logging.basicConfig(

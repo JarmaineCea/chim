@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS ticket_panels (
     channel_id  INTEGER NOT NULL,
     guild_id    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS queue_config (
+    guild_id    INTEGER PRIMARY KEY,
+    channel_id  INTEGER
+);
+CREATE TABLE IF NOT EXISTS queue_orders (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id           INTEGER NOT NULL,
+    source_channel_id  INTEGER NOT NULL,
+    message_id         INTEGER NOT NULL,
+    item               TEXT NOT NULL,
+    quantity           TEXT NOT NULL,
+    payment            TEXT,
+    price              TEXT,
+    deliver_to         TEXT NOT NULL,
+    added_by           INTEGER NOT NULL,
+    created_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS welcome_config (
     guild_id    INTEGER PRIMARY KEY,
     channel_id  INTEGER,

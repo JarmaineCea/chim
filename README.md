@@ -104,6 +104,14 @@ Responses support `{mention}` `{user}` `{server}`.
 | `/buttonpanel addbutton panel label response [redirect_channel] [emoji] [style]` | Clicking the button privately replies with `response`; if `redirect_channel` is set, the reply includes a **Go to #channel** button |
 | `/buttonpanel removebutton panel button` | Removes a button |
 
+### Order queue
+| Command | What it does |
+|---|---|
+| `/queuechannel channel` | Sets where order confirmations are posted |
+| `/queue item quantity deliver_to [payment] [price]` | Posts an **order confirmation** in the queue channel. "queued" links back to the channel you ran it in (e.g. the ticket), and you get a **View Order List** button that jumps to the confirmation |
+
+`quantity` takes text or numbers. `price` gets ₱ added if you type only a number. In `deliver_to`, type `@` to mention one or more people; they get pinged. Staff and admins only.
+
 ### Messaging
 | Command | What it does |
 |---|---|
