@@ -611,16 +611,16 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         old_before, sep, old_after = current.partition(NAME_SEP)
         name = f"{before or old_before}{NAME_SEP}{after or old_after}" if (sep or after) else (before or current)
         old = interaction.channel.name
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         try:
             await asyncio.wait_for(
                 interaction.channel.edit(name=name, reason=f"Ticket renamed by {interaction.user}"), timeout=10)
         except asyncio.TimeoutError:
             return await interaction.followup.send(
-                "Discord only allows renaming a channel twice every 10 minutes. Try again in a few minutes.")
+                "Discord only allows renaming a channel twice every 10 minutes. Try again in a few minutes.", ephemeral=True)
         except discord.HTTPException:
-            return await interaction.followup.send("Discord didn't accept that name. Try a different one.")
-        await interaction.followup.send(f"Renamed `{old}` to `{interaction.channel.name}`.")
+            return await interaction.followup.send("Discord didn't accept that name. Try a different one.", ephemeral=True)
+        await interaction.followup.send(f"Renamed `{old}` to `{interaction.channel.name}`.", ephemeral=True)
 
     @app_commands.command(name="add", description="Add a member to this ticket")
     async def add(self, interaction: discord.Interaction, member: discord.Member):
