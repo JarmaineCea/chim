@@ -47,8 +47,16 @@ class Bot(commands.Bot):
         if DEV_GUILD_ID:
             guild = discord.Object(id=int(DEV_GUILD_ID))
             self.tree.copy_global_to(guild=guild)
-            synced = await self.tree.sync(guild=guild)
-            log.info("Synced %d commands to dev guild %s", len(synced), DEV_GUILD_ID)
+            try:
+                synced = await self.tree.sync(guild=guild)
+                log.info("Synced %d commands to dev guild %s", len(synced), DEV_GUILD_ID)
+            except discord.Forbidden:
+                log.error(
+                    "Couldn't add slash commands to server %s (Missing Access). Check that DEV_GUILD_ID is "
+                    "the right server ID and that the bot was invited with BOTH the 'bot' and "
+                    "'applications.commands' scopes. The bot will keep running without slash commands there.",
+                    DEV_GUILD_ID,
+                )
         else:
             synced = await self.tree.sync()
             log.info("Synced %d global commands (can take up to an hour to appear)", len(synced))
