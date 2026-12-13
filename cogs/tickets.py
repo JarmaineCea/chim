@@ -53,7 +53,8 @@ def slug(text: str) -> str:
 
 
 def is_staff(member: discord.Member, staff_role_id: int | None) -> bool:
-    if member.guild_permissions.manage_channels:
+    perms = member.guild_permissions
+    if perms.administrator or perms.manage_channels:
         return True
     return staff_role_id is not None and any(r.id == staff_role_id for r in member.roles)
 
@@ -80,7 +81,7 @@ class OpenTicketButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tic
 
 class EditReasonButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:reason:(?P<id>\d+)"):
     def __init__(self, channel_id: int) -> None:
-        super().__init__(discord.ui.Button(label="Edit Reason", emoji="✏️", style=discord.ButtonStyle.secondary,
+        super().__init__(discord.ui.Button(label="Edit Reason", style=discord.ButtonStyle.secondary,
                                            custom_id=f"ticket:reason:{channel_id}"))
         self.channel_id = channel_id
 
@@ -101,7 +102,7 @@ class EditReasonButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tic
 
 class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:claim"):
     def __init__(self) -> None:
-        super().__init__(discord.ui.Button(label="Claim", emoji="🙋", style=discord.ButtonStyle.secondary,
+        super().__init__(discord.ui.Button(label="Claim", style=discord.ButtonStyle.secondary,
                                            custom_id="ticket:claim"))
 
     @classmethod
@@ -114,7 +115,7 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:c
 
 class CloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:close"):
     def __init__(self) -> None:
-        super().__init__(discord.ui.Button(label="Close", emoji="🔒", style=discord.ButtonStyle.secondary,
+        super().__init__(discord.ui.Button(label="Close", style=discord.ButtonStyle.secondary,
                                            custom_id="ticket:close"))
 
     @classmethod
@@ -122,6 +123,9 @@ class CloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:c
         return cls()
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        config = await tickets_cog(interaction).get_config(interaction.guild_id)
+        if not is_staff(interaction.user, config["staff_role_id"] if config else None):
+            return await interaction.response.send_message("Only staff and admins can close tickets.", ephemeral=True)
         await interaction.response.send_message("Close this ticket?", view=ConfirmCloseView(), ephemeral=True)
 
 
@@ -237,7 +241,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         """The 'ticket closed' card used in the transcript channel and the DM."""
         ttype = await self.db.fetchone("SELECT label FROM ticket_types WHERE id = ?", (t["type_id"],)) if t["type_id"] else None
         lines = [
-            "### 🔒 ticket closed",
+            "### ticket closed",
             f"• **ticket id:** {t['number']:04d}",
             f"• **type:** {ttype['label'] if ttype else 'unknown'}",
             f"• **opened by:** <@{t['owner_id']}>",
@@ -325,18 +329,17 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 "INSERT INTO tickets (channel_id, guild_id, owner_id, number, type_id, opened_ts) VALUES (?, ?, ?, ?, ?, ?)",
                 (channel.id, guild.id, user.id, number, ttype["id"], int(time.time())))
 
-        lines = [f"### 🎫 {ttype['label']} ticket {NAME_SEP} {number:04d}",
-                 f"hi {user.mention}! a staff member will be with you soon."]
-        if answers:
-            lines.append("")
-            lines += [f"• **{label}:** {value or '—'}" for label, value in answers]
-        lines.append("\n-# press close when your concern is resolved.")
+        embed = discord.Embed(colour=OPEN_COLOUR)
+        for label, value in answers:
+            embed.add_field(name=label, value=value or "N/A", inline=False)
+        if not answers:
+            embed.description = "a staff member will be with you soon."
         ping = f"{user.mention} {staff_role.mention}" if staff_role else user.mention
-        view = discord.ui.LayoutView(timeout=None)
-        view.add_item(discord.ui.TextDisplay(ping))
-        view.add_item(discord.ui.Container(discord.ui.TextDisplay("\n".join(lines)), accent_colour=OPEN_COLOUR))
-        view.add_item(discord.ui.ActionRow(ClaimButton(), CloseButton()))
-        await channel.send(view=view, allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        view = discord.ui.View(timeout=None)
+        view.add_item(ClaimButton())
+        view.add_item(CloseButton())
+        await channel.send(content=ping, embed=embed, view=view,
+                           allowed_mentions=discord.AllowedMentions(users=True, roles=True))
         await interaction.followup.send(f"Your ticket has been created: {channel.mention}", ephemeral=True)
 
     # ---------- claim / close ----------
@@ -353,7 +356,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                               (interaction.user.id, interaction.channel_id))
         view = discord.ui.LayoutView()
         view.add_item(discord.ui.Container(discord.ui.TextDisplay(
-            f"🙋 {interaction.user.mention} has claimed this ticket.")))
+            f"{interaction.user.mention} has claimed this ticket.")))
         await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
     async def close_ticket(self, interaction: discord.Interaction, reason: str | None) -> None:
@@ -363,15 +366,15 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         if not ticket:
             return await interaction.response.send_message("This isn't an open ticket.", ephemeral=True)
         staff_id = config["staff_role_id"] if config else None
-        if interaction.user.id != ticket["owner_id"] and not is_staff(interaction.user, staff_id):
-            return await interaction.response.send_message("Only the ticket owner or staff can close this.", ephemeral=True)
+        if not is_staff(interaction.user, staff_id):
+            return await interaction.response.send_message("Only staff and admins can close tickets.", ephemeral=True)
 
         if interaction.message is not None and interaction.message.flags.ephemeral:
             # pressed "Close" on the confirm prompt
             await interaction.response.edit_message(content="Closing…", view=None)
-            await channel.send("🔒 closing ticket and saving the transcript…")
+            await channel.send("closing ticket and saving the transcript…")
         else:
-            await interaction.response.send_message("🔒 closing ticket and saving the transcript…")
+            await interaction.response.send_message("closing ticket and saving the transcript…")
         await self.db.execute(
             "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ? WHERE channel_id = ?",
             (interaction.user.id, int(time.time()), reason, channel.id))
