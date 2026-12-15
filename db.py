@@ -4,6 +4,16 @@ from __future__ import annotations
 import aiosqlite
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS shop_responses (
+ guild_id INTEGER, trigger_key TEXT, trigger TEXT, response TEXT, delete_trigger INTEGER,
+ PRIMARY KEY (guild_id, trigger_key)
+);
+CREATE TABLE IF NOT EXISTS partnership_posts (
+ guild_id INTEGER, manager_id INTEGER, invite_code TEXT, channel_id INTEGER,
+ message_id INTEGER, member_ids TEXT, created_at TEXT,
+ PRIMARY KEY (guild_id, manager_id, invite_code)
+);
+
 CREATE TABLE IF NOT EXISTS ticket_config (
     guild_id        INTEGER PRIMARY KEY,
     category_id     INTEGER,
@@ -118,6 +128,7 @@ class Database:
     async def _migrate(self) -> None:
         """Add columns introduced after the first release to existing databases."""
         new_columns = {
+            "queue_orders": {"status": "TEXT NOT NULL DEFAULT 'noted'"},
             "tickets": {
                 "type_id": "INTEGER",
                 "opened_ts": "INTEGER",

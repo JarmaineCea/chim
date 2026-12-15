@@ -34,8 +34,9 @@ class Messaging(commands.Cog):
     @app_commands.describe(channel="Where to send it", message="Text to send (use \\n for new lines)",
                            embed="Send as an embed?", title="Embed title (embed only)",
                            colour="Embed colour as hex, e.g. #ff0000 (embed only)")
-    async def send(self, interaction: discord.Interaction, channel: discord.TextChannel, message: str,
+    async def send(self, interaction: discord.Interaction, message: str, channel: discord.TextChannel | None = None,
                    embed: bool = False, title: str | None = None, colour: str | None = None):
+        channel = channel or interaction.channel
         text = message.replace("\\n", "\n")
         try:
             if embed:

@@ -21,6 +21,42 @@ from utils.spacer import widen
 from utils.transcript import build_transcript
 
 log = logging.getLogger("tickets")
+TICKET_SUFFIX_RE = re.compile(r"[.．]([^.]*)$")
+
+
+def _clean_channel_part(value: str) -> str:
+    value = re.sub(r"[^a-z0-9-]+", "-", value.casefold()).strip("-")
+    return re.sub(r"-{2,}", "-", value)
+
+
+def renamed_ticket_channel(before_dot: str, after_dot: str | None = None) -> str | None:
+    """Build a ticket name as either one label or two dot-separated labels."""
+    before_dot = before_dot.strip()
+    after_dot = after_dot.strip() if after_dot else ""
+
+    # Keep the two-field format (for example, 1000．vp), while also allowing
+    # a complete dotted name to be pasted into the first field.
+    if not after_dot:
+        separator = re.search(r"[.．]", before_dot)
+        if separator:
+            before_dot, after_dot = before_dot[:separator.start()], before_dot[separator.end():]
+
+    before = _clean_channel_part(before_dot)
+    if not after_dot:
+        return before[:100] or None
+
+    after = _clean_channel_part(after_dot)
+    if not before or not after:
+        return None
+
+    # Discord channel names have a 100-character maximum.
+    available = 99  # one character is reserved for the fullwidth dot
+    if len(before) + len(after) > available:
+        before = before[: max(1, available - len(after))]
+        after = after[: available - len(before)]
+    return f"{before}．{after}"
+
+
 
 MAX_TYPES = 25
 OPEN_COLOUR = 0xFEE3FF          # accent colour of the "ticket opened" card
@@ -597,30 +633,152 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             f"**{len(tickets)}** open ticket(s) found. Pick which to close, or close them all.",
             view=view, ephemeral=True)
 
-    @app_commands.command(name="rename", description="Rename this ticket: the part before and/or after the dot")
-    @app_commands.describe(before="Text before the dot, e.g. order", after="Text after the dot, e.g. 0004-paid")
-    async def rename(self, interaction: discord.Interaction,
-                     before: app_commands.Range[str, 1, 50] | None = None,
-                     after: app_commands.Range[str, 1, 50] | None = None):
-        if not before and not after:
-            return await interaction.response.send_message(
-                "Fill in `before`, `after`, or both.", ephemeral=True)
-        if not await self._staff_in_ticket(interaction):
-            return
-        current = interaction.channel.name
-        old_before, sep, old_after = current.partition(NAME_SEP)
-        name = f"{before or old_before}{NAME_SEP}{after or old_after}" if (sep or after) else (before or current)
-        old = interaction.channel.name
+    @app_commands.guild_only()
+    @app_commands.command(name="rename", description="Rename the current ticket channel")
+    @app_commands.describe(
+        before_dot="Ticket name, or text before the dot (for example, done or 1000)",
+        after_dot="Optional text after the dot (for example, vp)",
+    )
+    async def rename(
+        self,
+        interaction: discord.Interaction,
+        before_dot: str,
+        after_dot: str | None = None,
+    ):
+        # Acknowledge first so permission checks and Discord's channel edit cannot
+        # leave the command showing “The application did not respond”.
         await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.wait_for(
-                interaction.channel.edit(name=name, reason=f"Ticket renamed by {interaction.user}"), timeout=10)
-        except asyncio.TimeoutError:
+
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel):
             return await interaction.followup.send(
-                "Discord only allows renaming a channel twice every 10 minutes. Try again in a few minutes.", ephemeral=True)
+                "Use this command inside a ticket text channel.", ephemeral=True
+            )
+
+        member = interaction.user
+        if not await self._shop_ticket_access(interaction):
+            return
+        clean_name = renamed_ticket_channel(before_dot, after_dot)
+        if not clean_name:
+            return await interaction.followup.send(
+                "Enter a ticket name, or provide text on both sides of the dot.",
+                ephemeral=True,
+            )
+
+        try:
+            await asyncio.wait_for(channel.edit(name=clean_name, reason=f"Ticket renamed by {member}"), timeout=15)
+        except asyncio.TimeoutError:
+            return await interaction.followup.send("Check the channel before retrying. Rename timed out.", ephemeral=True)
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "The bot needs Manage Channels permission to rename this ticket.",
+                ephemeral=True,
+            )
         except discord.HTTPException:
-            return await interaction.followup.send("Discord didn't accept that name. Try a different one.", ephemeral=True)
-        await interaction.followup.send(f"Renamed `{old}` to `{interaction.channel.name}`.", ephemeral=True)
+            log.exception("Discord rejected ticket rename for channel %s", channel.id)
+            return await interaction.followup.send(
+                "Discord couldn't rename this ticket. Please try again.",
+                ephemeral=True,
+            )
+        except Exception:
+            log.exception("Unexpected ticket rename failure for channel %s", channel.id)
+            return await interaction.followup.send(
+                "Something went wrong while renaming the ticket.", ephemeral=True
+            )
+
+        await interaction.followup.send(
+            f" Ticket renamed to **{clean_name}**.", ephemeral=True
+        )
+
+
+    @app_commands.guild_only()
+    @app_commands.command(name="move", description="Move this ticket to another category")
+    @app_commands.describe(
+        category="The category to move this ticket into",
+        sync_permissions="Use the destination category's permissions instead of preserving current access",
+    )
+    async def move(
+        self,
+        interaction: discord.Interaction,
+        category: discord.CategoryChannel,
+        sync_permissions: bool = False,
+    ):
+        await interaction.response.defer(ephemeral=True)
+
+        channel = interaction.channel
+        guild = interaction.guild
+        if not isinstance(channel, discord.TextChannel) or guild is None:
+            return await interaction.followup.send(
+                "Use this command inside a ticket text channel.", ephemeral=True
+            )
+
+        if category.guild.id != guild.id:
+            return await interaction.followup.send(
+                "Choose a category from this server.", ephemeral=True
+            )
+
+        member = interaction.user
+        if (
+            not isinstance(member, discord.Member)
+            or not channel.permissions_for(member).manage_channels
+        ):
+            return await interaction.followup.send(
+                "You need Manage Channels permission to move this ticket.",
+                ephemeral=True,
+            )
+
+
+        if not await self._shop_ticket_access(interaction):
+            return
+        bot_member = guild.me
+        if bot_member is None or not channel.permissions_for(bot_member).manage_channels:
+            return await interaction.followup.send(
+                "The bot needs Manage Channels permission to move this ticket.",
+                ephemeral=True,
+            )
+
+        try:
+            await channel.edit(
+                category=category,
+                sync_permissions=sync_permissions,
+                reason=f"Ticket moved by {member}",
+            )
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "The bot needs Manage Channels permission to move this ticket.",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            log.exception("Discord rejected ticket move for channel %s", channel.id)
+            return await interaction.followup.send(
+                "Discord couldn't move this ticket. Please try again.",
+                ephemeral=True,
+            )
+
+        permission_note = (
+            " Destination category permissions applied."
+            if sync_permissions
+            else " Existing ticket access permissions were preserved."
+        )
+        await interaction.followup.send(
+            f"Ticket moved to **{category.name}**.{permission_note}",
+            ephemeral=True,
+        )
+
+    async def _shop_ticket_access(self, interaction):
+        channel = interaction.channel
+        member = interaction.user
+        manager = channel.permissions_for(member).manage_channels
+        if await self.open_ticket_row(channel.id):
+            config = await self.get_config(interaction.guild_id)
+            if manager or is_staff(member, config["staff_role_id"] if config else None):
+                return True
+        elif manager and ("ticket" in channel.name.casefold()
+                          or "ticket" in getattr(channel.category, "name", "").casefold()
+                          or TICKET_SUFFIX_RE.search(channel.name)):
+            return True
+        await interaction.followup.send("Use this in a ticket you manage.", ephemeral=True)
+        return False
 
     @app_commands.command(name="add", description="Add a member to this ticket")
     async def add(self, interaction: discord.Interaction, member: discord.Member):

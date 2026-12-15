@@ -1,3 +1,7 @@
+# Chim shop update
+
+See [SHOP.md](SHOP.md) for installation, updated queue and ticket options, and shop commands. These replace older command examples below.
+
 # Chim — Discord Bot
 
 An all-in-one Discord bot written in Python (discord.py 2.x). It has:
