@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -64,9 +65,9 @@ class ShopHours(commands.Cog):
                 try:
                     card = await cards.resolve(self.db, guild, guild.me, row[field])
                     if card:
-                        await channel.send(**card)
+                        await channel.send(**mentions.public_post(**card))
                     else:
-                        await channel.send(spaced(row[field]), allowed_mentions=discord.AllowedMentions.none())
+                        await channel.send(spaced(row[field]), allowed_mentions=mentions.CHANNEL)
                 except cards.CardError as exc:
                     log.warning("Shop notice skipped in %s: %s", channel.id, exc)
                 except (discord.HTTPException, OSError):

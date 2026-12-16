@@ -3,6 +3,7 @@ import logging
 import os
 
 import discord
+from utils import mentions
 from utils import cards
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -101,7 +102,8 @@ class Bot(commands.Bot):
         intents = discord.Intents.default()
         intents.members = True          # welcome messages, auto-roles, /dmrole
         intents.message_content = True  # auto responders, ticket transcripts
-        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+        super().__init__(command_prefix=commands.when_mentioned, intents=intents,
+                         allowed_mentions=mentions.CHANNEL)
         self.db = Database(DB_PATH)
         self.sticky_refresh_locks = {}
         self._sticky_pending = {}

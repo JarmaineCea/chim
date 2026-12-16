@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -146,7 +147,7 @@ class Buttons(commands.GroupCog, group_name="buttonresponder", group_description
                               colour=discord.Colour.blurple())
         card = await cards.resolve(self.db, interaction.guild, interaction.user,
                                    description.replace("\\n", "\n"))
-        msg = await channel.send(**card) if card else await channel.send(embed=embed)
+        msg = await channel.send(**mentions.public_post(**(card or {"embed": embed})))
         await self.db.execute(
             "INSERT INTO panels (message_id, channel_id, guild_id, kind) VALUES (?, ?, ?, 'responder')",
             (msg.id, channel.id, interaction.guild_id))

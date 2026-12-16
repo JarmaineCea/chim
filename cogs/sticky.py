@@ -1,16 +1,13 @@
-import re
 import secrets
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
 from sticky_data import STICKY_NONCE, load_sticky_data, save_sticky_data
-
-
-ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
 
 
 def make_view(buttons):
@@ -28,50 +25,6 @@ def make_view(buttons):
             )
         )
     return view
-
-
-def role_ids_in(content):
-    return sorted(set(ROLE_MENTION_RE.findall(content or "")))
-
-
-def role_ids_in_embeds(embeds):
-    found = set()
-
-    def scan(value):
-        if isinstance(value, str):
-            found.update(ROLE_MENTION_RE.findall(value))
-        elif isinstance(value, dict):
-            for nested in value.values():
-                scan(nested)
-        elif isinstance(value, (list, tuple)):
-            for nested in value:
-                scan(nested)
-
-    scan(embeds)
-    return found
-
-
-def make_allowed_mentions(guild, sticky):
-    role_ids = sticky.get("allowed_role_ids")
-    if role_ids is None:
-        role_ids = role_ids_in(sticky.get("content", ""))
-
-    roles = []
-    if guild:
-        for role_id in role_ids:
-            try:
-                role = guild.get_role(int(role_id))
-            except (TypeError, ValueError):
-                role = None
-            if role:
-                roles.append(role)
-
-    return discord.AllowedMentions(
-        everyone=False,
-        users=False,
-        roles=roles,
-        replied_user=False,
-    )
 
 
 def buttons_from_message(message):
@@ -103,19 +56,17 @@ async def post_sticky(channel, sticky, db=None):
         payload = await cards.resolve(db, channel.guild, channel.guild.me, sticky["content"],
                                       buttons=make_view(sticky.get("buttons", [])))
         if payload:
-            payload["allowed_mentions"] = make_allowed_mentions(channel.guild, sticky)
-            return await channel.send(nonce=nonce, **payload)
+            return await channel.send(nonce=nonce, **mentions.public_post(**payload))
     embeds = [
         discord.Embed.from_dict(raw)
         for raw in sticky.get("embeds", [])[:10]
     ]
-    return await channel.send(
+    return await channel.send(**mentions.public_post(
         nonce=nonce,
         content=spaced(sticky.get("content")) or None,
         embeds=embeds or None,
         view=make_view(sticky.get("buttons", [])),
-        allowed_mentions=make_allowed_mentions(channel.guild, sticky),
-    )
+    ))
 
 
 async def delete_old_sticky(channel, message_id):
@@ -148,7 +99,7 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
     @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.command(name="set", description="Set a text sticky message in this channel")
     @app_commands.describe(
-        message="The sticky message content (role mentions will ping)",
+        message="The sticky message content (user and role mentions ping on every repost)",
         button_1_label="Optional label for the first button",
         button_1_channel="Channel the first button opens",
         button_2_label="Optional label for the second button",
@@ -197,7 +148,6 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
             "saved_card": "{embed" in message.lower(),
             "embeds": [],
             "buttons": buttons,
-            "allowed_role_ids": role_ids_in(message),
         }
         await interaction.response.defer(ephemeral=True)
         await self.replace_sticky(channel, sticky)
@@ -241,20 +191,10 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
                 ephemeral=True,
             )
 
-        role_ids = {str(role.id) for role in source.role_mentions}
-        role_ids.update(role_ids_in(content))
-        embed_role_ids = role_ids_in_embeds(embeds)
-        role_ids.update(embed_role_ids)
-        missing_content_pings = sorted(embed_role_ids - set(role_ids_in(content)))
-        if missing_content_pings:
-            pings = " ".join(f"<@&{role_id}>" for role_id in missing_content_pings)
-            content = f"{pings} {content}" if content else pings
-
         sticky = {
             "content": content,
             "embeds": embeds,
             "buttons": buttons,
-            "allowed_role_ids": sorted(role_ids),
         }
 
         await interaction.response.defer(ephemeral=True)

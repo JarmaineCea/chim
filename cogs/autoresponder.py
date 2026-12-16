@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import logging
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
-from utils.auto_buttons import button_choices, listing, make_view, prepare, split_template, NO_PINGS
+from utils.auto_buttons import button_choices, listing, make_view, prepare, split_template
 
 log = logging.getLogger(__name__)
 MATCH_CHOICES = [
@@ -54,19 +55,20 @@ class AutoResponder(commands.GroupCog, group_name="autoresponder", group_descrip
             return
         body, names, delete = split_template(row["response"])
         def substitute(text):
-            return (text.replace("{user}", message.author.display_name)
-                    .replace("{server}", message.guild.name)
+            return (text.replace("{user}", discord.utils.escape_mentions(message.author.display_name))
+                    .replace("{server}", discord.utils.escape_mentions(message.guild.name))
                     .replace("{mention}", message.author.mention))
         view = await make_view(self.db, guild, names)
         if not body and not view:
             return
-        options = {"allowed_mentions": NO_PINGS}
+        options = {"allowed_mentions": mentions.CHANNEL}
         if view:
             options["view"] = view
         try:
             card = await cards.resolve(self.db, message.guild, message.author, body,
                                        buttons=view, transform=substitute)
             if card:
+                card = mentions.public_post(**card)
                 if row["as_reply"] and not delete:
                     await message.reply(mention_author=False, **card)
                 else:

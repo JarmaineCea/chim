@@ -14,6 +14,7 @@ import re
 import time
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -559,7 +560,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             try:
                 await channel.send(
                     ORDER_INSTRUCTIONS.format(opener=user.mention),
-                    allowed_mentions=discord.AllowedMentions.none(),
+                    allowed_mentions=discord.AllowedMentions(users=[user], roles=False, everyone=False),
                 )
             except discord.HTTPException:
                 log.exception("Could not post order instructions in channel %s", channel.id)
@@ -580,7 +581,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         view = discord.ui.LayoutView()
         view.add_item(discord.ui.Container(discord.ui.TextDisplay(
             f"{interaction.user.mention} has claimed this ticket.")))
-        await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.send_message(view=view, allowed_mentions=mentions.CHANNEL)
 
     async def close_ticket(self, interaction: discord.Interaction, reason: str | None) -> None:
         channel = interaction.channel
@@ -631,7 +632,9 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename,
                                               ticket=ticket, moderator=moderator)
                 view = await self.closed_layout(ticket, filename=filename, edit_button=True)
-                msg = await log_channel.send(view=view, file=file, allowed_mentions=discord.AllowedMentions.none())
+                recipients = {ticket[key] for key in ("owner_id", "closed_by", "moderator_id") if ticket[key]}
+                msg = await log_channel.send(view=view, file=file, allowed_mentions=discord.AllowedMentions(
+                    users=[discord.Object(id=uid) for uid in recipients], roles=False, everyone=False))
                 await self.db.execute(
                     "UPDATE tickets SET transcript_channel_id = ?, transcript_message_id = ? WHERE channel_id = ?",
                     (log_channel.id, msg.id, channel.id))
@@ -728,9 +731,9 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         try:
             card = await cards.resolve(self.db, interaction.guild, interaction.user, text, buttons=view)
             if card:
-                msg = await channel.send(**card)
+                msg = await channel.send(**mentions.public_post(**card))
             else:
-                msg = await channel.send(content=spaced(text), view=view) if text else await channel.send(view=view)
+                msg = await channel.send(content=spaced(text), view=view, allowed_mentions=mentions.CHANNEL) if text else await channel.send(view=view)
         except discord.Forbidden:
             return await interaction.response.send_message(f"I can't post in {channel.mention}.", ephemeral=True)
         except discord.HTTPException:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -17,8 +18,8 @@ PLACEHOLDER_HELP = "Use {embed:name} or text with {mention} {user} {server} {cou
 def render(template: str, member: discord.Member) -> str:
     return (template
             .replace("{mention}", member.mention)
-            .replace("{user}", member.display_name)
-            .replace("{server}", member.guild.name)
+            .replace("{user}", discord.utils.escape_mentions(member.display_name))
+            .replace("{server}", discord.utils.escape_mentions(member.guild.name))
             .replace("{count}", str(member.guild.member_count)))
 
 
@@ -56,17 +57,16 @@ class Welcome(commands.Cog):
         channel = member.guild.get_channel(cfg["channel_id"]) if cfg["channel_id"] else None
         if channel and cfg["message"]:
             embed = discord.Embed(description=spaced(render(cfg["message"], member), 4096), colour=discord.Colour.blurple())
-            embed.set_author(name=f"Welcome to {member.guild.name}!", icon_url=member.guild.icon.url if member.guild.icon else None)
+            embed.set_author(name=f"Welcome to {discord.utils.escape_mentions(member.guild.name)}!", icon_url=member.guild.icon.url if member.guild.icon else None)
             embed.set_thumbnail(url=member.display_avatar.url)
             embed.set_footer(text=f"Member #{member.guild.member_count}")
             try:
                 card = await cards.resolve(self.db, member.guild, member, cfg["message"],
                                            transform=lambda text: render(text, member))
                 if card:
-                    card["allowed_mentions"] = discord.AllowedMentions(users=[member], roles=False, everyone=False)
-                    await channel.send(**card)
+                    await channel.send(**mentions.public_post(**card))
                 else:
-                    await channel.send(content=member.mention, embed=embed)
+                    await channel.send(**mentions.public_post(content=member.mention, embed=embed))
             except (discord.HTTPException, cards.CardError) as e:
                 log.warning("Couldn't send welcome in %s: %s", member.guild, e)
         if cfg["dm_message"]:

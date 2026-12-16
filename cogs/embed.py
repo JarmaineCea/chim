@@ -7,6 +7,7 @@ import json
 import sqlite3
 
 import discord
+from utils import mentions
 from discord import app_commands, ui
 from discord.ext import commands
 
@@ -258,7 +259,7 @@ class Panel:
                         return await error(i, "The previous post uses a different layout. Post a new copy or switch back.")
                     msg = await channel.get_partial_message(current["message_id"]).edit(**payload)
                 else:
-                    msg = await channel.send(**payload)
+                    msg = await channel.send(**mentions.public_post(**payload))
                     await db.execute("UPDATE embed_cards SET channel_id=?,message_id=?,compact_post=? WHERE id=?",
                                      (channel.id, msg.id, self.compact, current["id"]))
             except discord.NotFound:

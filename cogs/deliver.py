@@ -161,7 +161,9 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
                 embed.add_field(name="Type", value=sub, inline=True)
                 embed.add_field(name="Item", value=item, inline=False)
                 embed.timestamp = discord.utils.utcnow()
-                await log_channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                await log_channel.send(content=f"{user.mention} {interaction.user.mention}", embed=embed,
+                                       allowed_mentions=discord.AllowedMentions(
+                                           everyone=False, roles=False, users=[user, interaction.user]))
             except Exception as err:
                 log.error("❌ Delivery log failed: %s", err)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -21,7 +22,7 @@ def parse_colour(value: str | None) -> discord.Colour:
 
 def make_embed(message: str, title: str | None, colour: str | None, guild: discord.Guild) -> discord.Embed:
     embed = discord.Embed(title=spaced(title, 256), description=spaced(message, 4096), colour=parse_colour(colour))
-    embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else None)
+    embed.set_footer(text=discord.utils.escape_mentions(guild.name), icon_url=guild.icon.url if guild.icon else None)
     return embed
 
 
@@ -46,11 +47,11 @@ class Messaging(commands.Cog):
                 perms = channel.permissions_for(interaction.user)
                 if not (perms.view_channel and perms.manage_messages and perms.send_messages):
                     return await interaction.response.send_message("Check your destination permissions.", ephemeral=True)
-                await channel.send(**card)
+                await channel.send(**mentions.public_post(**card))
             elif embed:
-                await channel.send(embed=make_embed(text, title, colour, interaction.guild))
+                await channel.send(**mentions.public_post(embed=make_embed(text, title, colour, interaction.guild)))
             else:
-                await channel.send(spaced(text), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
+                await channel.send(spaced(text), allowed_mentions=mentions.CHANNEL)
         except discord.Forbidden:
             return await interaction.response.send_message(f"I can't send messages in {channel.mention}.", ephemeral=True)
         await interaction.response.send_message(f"Sent to {channel.mention}.", ephemeral=True)

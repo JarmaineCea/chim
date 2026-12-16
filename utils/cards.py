@@ -12,8 +12,8 @@ URLS = {"thumbnail", "image", "author_icon", "footer_icon", "title_url", "author
 
 
 def fill(value, user, guild):
-    values = {"user": user.mention, "user_name": discord.utils.escape_markdown(user.display_name),
-              "server_name": discord.utils.escape_markdown(guild.name),
+    values = {"user": user.mention, "user_name": discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name)),
+              "server_name": discord.utils.escape_markdown(discord.utils.escape_mentions(guild.name)),
               "member_count": str(guild.member_count or 0), "user_avatar": user.display_avatar.url,
               "server_icon": guild.icon.url if guild.icon else ""}
     return re.sub(r"\{(user|user_name|server_name|member_count|user_avatar|server_icon)\}",

@@ -166,6 +166,11 @@ async def test():
         assert parts[0]["content"] == spaced("  top  line\n")
         assert parts[-1]["content"] == spaced("\n  end  ")
         assert spaced("  [daily mail]") in parts[2]["components"][0]["components"][0]["content"]
+        from utils.mentions import public_post
+        example = discord.Embed(description="<@&82> <@81> <@&82> `<@83>` @everyone")
+        visible = public_post(content="<@81>",embed=example)
+        assert visible["content"] == "<@81>\n<@&82>"
+        assert not visible["allowed_mentions"].everyone
         normal=await cards.resolve(b.db,server,staff,"{embed:welcome}")
         assert normal["embed"].footer.text=="Member: 1577"
         assert normal["content"]=="hi <@492>!"
@@ -194,7 +199,7 @@ async def test():
                            (491,490,template,template))
         await b.get_cog("Welcome").send_welcome(staff)
         assert "hi <@492>!" in str(staff.send.await_args.kwargs["view"].to_components())
-        assert room.send.await_args.kwargs["allowed_mentions"].users==[staff]
+        assert room.send.await_args.kwargs["allowed_mentions"].users is True
         from cogs.sticky import post_sticky
         room.guild=server
         await post_sticky(room,dict(content=template,saved_card=True,buttons=[]),b.db)
@@ -390,7 +395,7 @@ async def test():
             if kind == "Order":
                 assert set(room.send.await_args.kwargs) == {"allowed_mentions"}
                 assert room.send.await_args.args == ("\u3164\nhello, <@900>! type ` .pay ` for the payment method.\n\u3164",)
-                assert room.send.await_args.kwargs["allowed_mentions"].users is False
+                assert room.send.await_args.kwargs["allowed_mentions"].users == [opener]
         assert panel_name("order") == panel_name("Order Panel") == "Order Panel"
         await b.db.execute("""INSERT INTO tickets
             (channel_id,guild_id,owner_id,number,claimed_by,original_name,panel_name,opened_ts)
@@ -662,6 +667,8 @@ async def test():
         await auto.on_message(post)
         post.delete.assert_awaited_once()
         assert ch.send.call_args.args[0]=="Hi Kaze!"
+        policy = ch.send.call_args.kwargs["allowed_mentions"]
+        assert policy.users and policy.roles and not policy.everyone and not policy.replied_user
         private,link,jump=ch.send.call_args.kwargs["view"].children
         assert link.url=="https://example.com" and jump.url.endswith("/77/44")
         click=interaction()
@@ -680,9 +687,10 @@ async def test():
         await buttons.list_buttons.callback(buttons,interaction())
         await auto.list_rules.callback(auto,interaction())
         choice=(await auto.choices(interaction(),"hell"))[0]
-        await auto.edit.callback(auto,interaction(),choice.value,response="Plain")
+        await auto.edit.callback(auto,interaction(),choice.value,response="Plain <@&123456789012345678> <@123456789012345679>")
         await auto.on_message(post)
-        assert ch.send.call_args.args[0]=="Plain" and "view" not in ch.send.call_args.kwargs
+        assert set(ch.send.call_args.kwargs["allowed_mentions"].to_dict()["parse"]) == {"roles","users"}
+        assert ch.send.call_args.args[0]=="Plain <@&123456789012345678> <@123456789012345679>" and "view" not in ch.send.call_args.kwargs
         post.delete.assert_awaited_once()
         await buttons.delete.callback(buttons,interaction(),"details")
         await private.callback(click)

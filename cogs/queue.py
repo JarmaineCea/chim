@@ -187,7 +187,7 @@ class Queue(commands.Cog):
             sent = await order_list.send(
                 content=spaced(message),
                 view=OrderStatus(),
-                allowed_mentions=discord.AllowedMentions.none(),
+                allowed_mentions=discord.AllowedMentions(users=[customer], roles=False, everyone=False),
             )
         except discord.HTTPException:
             log.exception("Queue post failed")

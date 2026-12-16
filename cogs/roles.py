@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import discord
+from utils import mentions
 from utils.spacing import spaced
 from utils import cards
 from discord import app_commands
@@ -31,7 +32,7 @@ class Roles(commands.GroupCog, group_name="rolepanel", group_description="Button
                               colour=discord.Colour.blurple())
         card = await cards.resolve(self.db, interaction.guild, interaction.user,
                                    description.replace("\\n", "\n"))
-        msg = await channel.send(**card) if card else await channel.send(embed=embed)
+        msg = await channel.send(**mentions.public_post(**(card or {"embed": embed})))
         await self.db.execute("INSERT INTO panels (message_id, channel_id, guild_id, kind) VALUES (?, ?, ?, 'role')",
                               (msg.id, channel.id, interaction.guild_id))
         await interaction.response.send_message(
