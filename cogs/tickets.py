@@ -199,7 +199,7 @@ ORDER_GREETING = (
 )
 COMPLETION_MESSAGE = (
     "\u200e\u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\n"
-    " \u00a0\u00a0yahallo {user}!\n"
+    " \u00a0\u00a0yahallo {user}! <:007:1498664891014316032>\n"
     " \u00a0\u00a0your  order  is now completed \u00a0(\u02f6\u1d54 \u1d55 \u1d54\u02f6)\n"
     " \u00a0\u00a0thank \u00a0you  \u00a0sm \u00a0for \u00a0trusting \u00a0amaya's! \n"
     " \u00a0\u00a0**pls {vouch} within 12 hrs for warranty**\n"
@@ -208,7 +208,7 @@ COMPLETION_MESSAGE = (
 )
 ORDER_INSTRUCTIONS = (
     "\u3164\n"
-    "hello, {opener}! type ` .pay ` for the payment method.\n"
+    "hello, {opener}! <:014:1498665053623156889> type ` .pay ` for the payment method.\n"
     "\u3164"
 )
 

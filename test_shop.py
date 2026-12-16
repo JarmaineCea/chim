@@ -394,7 +394,7 @@ async def test():
             assert room.send.await_count == (2 if kind == "Order" else 1)
             if kind == "Order":
                 assert set(room.send.await_args.kwargs) == {"allowed_mentions"}
-                assert room.send.await_args.args == ("\u3164\nhello, <@900>! type ` .pay ` for the payment method.\n\u3164",)
+                assert room.send.await_args.args == ("\u3164\nhello, <@900>! <:014:1498665053623156889> type ` .pay ` for the payment method.\n\u3164",)
                 assert room.send.await_args.kwargs["allowed_mentions"].users == [opener]
         assert panel_name("order") == panel_name("Order Panel") == "Order Panel"
         await b.db.execute("""INSERT INTO tickets
@@ -417,7 +417,7 @@ async def test():
                                         reason="Ticket renamed to done")
         ch.send.assert_awaited_once()
         notice = ch.send.await_args.args[0]
-        assert "yahallo <@31>!" in notice and len(notice.splitlines()) == 7
+        assert "yahallo <@31>! <:007:1498664891014316032>\n" in notice and len(notice.splitlines()) == 7
         assert "your  order  is now completed" in notice.replace("\u00a0", " ")
         assert "**pls [vouch](https://discord.com/channels/1021072905259450479/1056131524845654116) within 12 hrs for warranty**" in notice
         assert ch.send.await_args.kwargs["allowed_mentions"].to_dict()["users"] == [31]
