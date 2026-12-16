@@ -4,8 +4,63 @@ from __future__ import annotations
 import aiosqlite
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS decor_tiers (
+    guild_id INTEGER NOT NULL,
+    sku TEXT NOT NULL,
+    nb_php INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, sku)
+);
+CREATE TABLE IF NOT EXISTS decor_catalog (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    etag TEXT,
+    fetched INTEGER NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS embed_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    compact_post INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL DEFAULT '{}',
+    revision INTEGER NOT NULL DEFAULT 0,
+    channel_id INTEGER,
+    message_id INTEGER,
+    UNIQUE (guild_id, name)
+);
+CREATE TABLE IF NOT EXISTS shop_hours (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    open_message TEXT NOT NULL,
+    closed_message TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    enabled_at INTEGER NOT NULL,
+    last_slot TEXT
+);
+CREATE TABLE IF NOT EXISTS receipts (
+    attachment_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    cents INTEGER,
+    currency TEXT DEFAULT 'PHP',
+    sent_date TEXT,
+    ref_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS receipts_reference ON receipts(guild_id, ref_hash);
+CREATE TABLE IF NOT EXISTS responder_buttons (
+    guild_id INTEGER NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL,
+    button_key TEXT NOT NULL UNIQUE, reply TEXT, url TEXT, image BLOB, filename TEXT,
+    PRIMARY KEY (guild_id, name)
+);
+CREATE TABLE IF NOT EXISTS responder_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    trigger TEXT NOT NULL, response TEXT NOT NULL, match TEXT NOT NULL,
+    as_reply INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS responder_migrations (version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS shop_responses (
  guild_id INTEGER, trigger_key TEXT, trigger TEXT, response TEXT, delete_trigger INTEGER,
+    button_label TEXT, button_url TEXT, button_reply TEXT, button_key TEXT,
  PRIMARY KEY (guild_id, trigger_key)
 );
 CREATE TABLE IF NOT EXISTS partnership_posts (
@@ -60,6 +115,22 @@ CREATE TABLE IF NOT EXISTS queue_config (
     guild_id    INTEGER PRIMARY KEY,
     channel_id  INTEGER
 );
+CREATE TABLE IF NOT EXISTS warranties (
+    channel_id INTEGER PRIMARY KEY REFERENCES tickets(channel_id),
+    vouch_channel INTEGER NOT NULL,
+    started REAL NOT NULL,
+    seller INTEGER,
+    needs_form INTEGER NOT NULL DEFAULT 0,
+    form_at REAL,
+    vouch_id INTEGER UNIQUE,
+    reminded INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT,
+    renamed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS warranty_forms (
+    message_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL REFERENCES warranties(channel_id)
+);
 CREATE TABLE IF NOT EXISTS queue_orders (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id           INTEGER NOT NULL,
@@ -90,6 +161,7 @@ CREATE TABLE IF NOT EXISTS autoresponders (
     guild_id  INTEGER NOT NULL,
     trigger   TEXT NOT NULL,
     response  TEXT NOT NULL,
+    button_label TEXT, button_url TEXT, button_reply TEXT, button_key TEXT,
     match     TEXT NOT NULL DEFAULT 'contains'
 );
 -- Messages that carry buttons (role panels and button-responder panels)
@@ -127,9 +199,19 @@ class Database:
 
     async def _migrate(self) -> None:
         """Add columns introduced after the first release to existing databases."""
+        buttons = dict.fromkeys(("button_label", "button_url", "button_reply", "button_key"), "TEXT")
         new_columns = {
-            "queue_orders": {"status": "TEXT NOT NULL DEFAULT 'noted'"},
+            "decor_tiers": {"piece_count": "INTEGER", "bundle_nb": "INTEGER", "bundle_regular": "INTEGER"},
+            "embed_cards": {"compact_post": "INTEGER NOT NULL DEFAULT 0"},
+            "autoresponders": buttons,
+            "shop_responses": buttons,
+            "receipts": {"currency": "TEXT DEFAULT 'PHP'"},
+            "queue_orders": {"status": "TEXT NOT NULL DEFAULT 'noted'", "order_channel_id": "INTEGER"},
             "tickets": {
+                "completion_sent": "INTEGER NOT NULL DEFAULT 0",
+                "original_name": "TEXT",
+                "current_name": "TEXT",
+                "panel_name": "TEXT",
                 "type_id": "INTEGER",
                 "opened_ts": "INTEGER",
                 "closed_ts": "INTEGER",
@@ -145,6 +227,37 @@ class Database:
             for name, kind in cols.items():
                 if name not in existing:
                     await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+        await self._import_responders()
+
+    async def _import_responders(self):
+        """Copy both legacy formats once. Preserve keys for already posted buttons."""
+        from uuid import uuid4
+        async with self.conn.execute(
+            "INSERT OR IGNORE INTO responder_migrations VALUES (1)"
+        ) as change:
+            if not change.rowcount:
+                return
+        for table in ("shop_responses", "autoresponders"):
+            for row in await self.fetchall(f"SELECT * FROM {table}"):
+                shop = table == "shop_responses"
+                body = row["response"]
+                if shop and row["delete_trigger"]:
+                    body += " {delete}"
+                if row["button_label"]:
+                    key = row["button_key"] or uuid4().hex
+                    name = "saved-" + key[:16]
+                    await self.conn.execute(
+                        """INSERT INTO responder_buttons
+                           (guild_id, name, label, button_key, reply, url) VALUES (?,?,?,?,?,?)""",
+                        (row["guild_id"], name, row["button_label"], key,
+                         row["button_reply"], row["button_url"]))
+                    body += " {addbutton:" + name + "}"
+                await self.conn.execute(
+                    """INSERT INTO responder_rules (guild_id, trigger, response, match, as_reply)
+                       VALUES (?,?,?,?,?)""",
+                    (row["guild_id"], row["trigger"], body,
+                     "contains" if shop else row["match"], int(not shop)))
 
     async def close(self) -> None:
         if self.conn:

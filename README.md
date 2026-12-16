@@ -93,20 +93,17 @@ Placeholders: `{mention}` `{user}` `{server}` `{count}`. Use `\n` for a new line
 | `/rolepanel addrole panel role [label] [emoji] [style]` | Adds a button that toggles the role |
 | `/rolepanel removebutton panel button` | Removes a button |
 
-### Auto responders
+### Responders
+
+Use /buttonresponder add to save a named private text or image reply, a channel jump, or a web link. Then use /autoresponder add with a trigger and response. Include {addbutton:name} or use {addbutton} with the button picker. Use {delete} to remove the triggering message. Templates support {mention}, {user} and {server}. Both groups include edit, delete and list. See [SHOP.md](SHOP.md#responders) for examples.
+
+### Standalone button panels
+
 | Command | What it does |
 |---|---|
-| `/autoresponder add trigger response [match]` | `match`: contains (default), exact, or starts with |
-| `/autoresponder remove trigger` · `list` | Manage them |
-
-Responses support `{mention}` `{user}` `{server}`.
-
-### Button responders
-| Command | What it does |
-|---|---|
-| `/buttonpanel create channel [title] [description]` | Posts an empty button panel |
-| `/buttonpanel addbutton panel label response [redirect_channel] [emoji] [style]` | Clicking the button privately replies with `response`; if `redirect_channel` is set, the reply includes a **Go to #channel** button |
-| `/buttonpanel removebutton panel button` | Removes a button |
+| `/buttonresponder panel create channel [title] [description]` | Posts an empty button panel |
+| `/buttonresponder panel addbutton panel label response [redirect_channel] [emoji] [style]` | Clicking the button privately replies with `response`; if `redirect_channel` is set, the reply includes a **Go to #channel** button |
+| `/buttonresponder panel removebutton panel button` | Removes a button |
 
 ### Order queue
 | Command | What it does |

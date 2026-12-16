@@ -1,0 +1,197 @@
+"""Ticket-level warranty deadlines. Never store DM contents or monitoring answers."""
+import asyncio
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+
+import discord
+from discord.ext import commands, tasks
+
+log = logging.getLogger(__name__)
+WINDOW = 12 * 3600
+REMINDER = WINDOW - 3600
+DEFAULT_URL = "https://discord.com/channels/1021072905259450479/1056131524845654116"
+VOUCH = re.compile(r"^vouch\s+<@!?(\d+)>\s+for\s+(.+?)\s*,\s*(?:ty|thank\s*you)\b", re.I)
+
+
+def vouch_url(guild_id):
+    link = os.getenv("VOUCH_CHANNEL_URL") or DEFAULT_URL
+    match = re.search(r"^https://(?:\w+\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)", link)
+    if match and int(match[1]) == guild_id:
+        return f"https://discord.com/channels/{guild_id}/{match[2]}"
+    if guild_id == 1021072905259450479:
+        return DEFAULT_URL
+    return None
+
+
+def matches(msg, row):
+    when = msg.created_at.timestamp()
+    if (msg.author.id != row["owner_id"] or msg.author.bot or msg.edited_at
+            or not row["started"] <= when < row["started"] + WINDOW):
+        return False
+    match = VOUCH.match(msg.content.replace("\u2800", " ").replace("\u3164", " ").strip())
+    if not match or not match[2].strip() or int(match[1]) == row["owner_id"]:
+        return False
+    if row["seller"] and int(match[1]) != row["seller"]:
+        return False
+    return any((a.content_type or "").startswith("image/") and a.width for a in msg.attachments)
+
+
+class Warranty(commands.Cog):
+    def __init__(self, bot):
+        self.bot, self.db = bot, bot.db
+        self.lock = asyncio.Lock()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if not self.check.is_running():
+            self.check.start()
+
+    def cog_unload(self):
+        self.check.cancel()
+
+    async def start(self, ticket_id, *, dm=None, seller=None, monitoring=False, recipient=None):
+        async with self.lock:
+            ticket = await self.db.fetchone(
+                """SELECT t.* FROM tickets t LEFT JOIN ticket_types k
+                   ON k.id=t.type_id AND k.guild_id=t.guild_id
+                   WHERE t.channel_id=? AND t.closed=0 AND
+                   (lower(k.name)='order' OR (k.id IS NULL AND lower(t.panel_name)='order panel'))""",
+                (ticket_id,))
+            if not ticket or (recipient and recipient != ticket["owner_id"]):
+                return "Warranty untracked. Deliver inside the recipient's order ticket."
+            url = vouch_url(ticket["guild_id"])
+            if not url:
+                return "Warranty untracked. Check VOUCH_CHANNEL_URL for this server."
+            started = dm.created_at.timestamp() if dm else time.time()
+            # Done is a fallback for manually fulfilled orders. A first real delivery
+            # supersedes this fallback. Repeated renames never reset the countdown.
+            await self.db.execute(
+                """INSERT OR IGNORE INTO warranties(channel_id,vouch_channel,started,seller,needs_form)
+                   VALUES (?,?,?,?,?)""", (ticket_id, int(url.rsplit("/",1)[1]), started, seller, monitoring))
+            row = await self.row(ticket_id)
+            if row["outcome"]:
+                return "Warranty already finalized. Check this ticket manually."
+            if dm:
+                if not row["seller"] or (monitoring and not row["needs_form"]):
+                    await self.db.execute(
+                        """UPDATE warranties SET started=?, seller=?, needs_form=?, reminded=0
+                           WHERE channel_id=?""", (started, seller, monitoring, ticket_id))
+                if monitoring:
+                    await self.db.execute("INSERT OR IGNORE INTO warranty_forms VALUES (?,?)", (dm.id, ticket_id))
+            row = await self.row(ticket_id)
+            need = "vouch and monitoring form" if row["needs_form"] else "vouch"
+            return f"Warranty requires {need} by <t:{int(row['started']+WINDOW)}:f>."
+
+    async def record_form(self, dm_id, user_id, guild_id, when):
+        async with self.lock:
+            await self.db.execute(
+                """UPDATE warranties SET form_at=? WHERE outcome IS NULL AND needs_form=1
+                   AND form_at IS NULL AND started<=? AND ? < started+?
+                   AND channel_id IN (SELECT f.channel_id FROM warranty_forms f JOIN tickets t
+                   ON t.channel_id=f.channel_id WHERE f.message_id=? AND t.owner_id=?
+                   AND t.guild_id=? AND t.closed=0)""", (when, when, when, WINDOW, dm_id, user_id, guild_id))
+
+    async def row(self, channel_id):
+        return await self.db.fetchone(
+            """SELECT w.*, t.guild_id, t.owner_id FROM warranties w JOIN tickets t USING(channel_id)
+               WHERE w.channel_id=? AND t.closed=0""", (channel_id,))
+
+    async def find_vouch(self, row, guild):
+        channel = guild.get_channel_or_thread(row["vouch_channel"])
+        if channel is None:
+            raise RuntimeError("Vouch channel unavailable")
+        perms = channel.permissions_for(guild.me)
+        if not (perms.view_channel and perms.read_message_history and self.bot.intents.message_content):
+            raise RuntimeError("Cannot verify vouch history")
+        # Recheck original posts, including ones sent while Chim was offline.
+        start = datetime.fromtimestamp(row["started"] - 1, timezone.utc)
+        end = datetime.fromtimestamp(row["started"] + WINDOW + 1, timezone.utc)
+        async for msg in channel.history(limit=None, after=start, before=end, oldest_first=True):
+            if matches(msg, row) and not await self.db.fetchone(
+                    "SELECT 1 FROM warranties WHERE vouch_id=? AND channel_id!=?", (msg.id, row["channel_id"])):
+                return msg.id
+        return None
+
+    async def evaluate(self, channel, *, closing=False):
+        """Return a hold message only while the ticket must stay open."""
+        async with self.lock:
+            row = await self.row(channel.id)
+            if not row:
+                return ""
+            deadline = row["started"] + WINDOW
+            now = time.time()
+            if not row["outcome"]:
+                if not closing and now < deadline and (row["reminded"] or now < deadline-3600):
+                    return ""
+                vouch = await self.find_vouch(row, channel.guild)
+                missing = []
+                if not vouch:
+                    missing.append("vouch")
+                if row["needs_form"] and not row["form_at"]:
+                    missing.append("monitoring form")
+                await self.db.execute("UPDATE warranties SET vouch_id=? WHERE channel_id=?", (vouch, channel.id))
+                if not missing:
+                    if closing or now >= deadline:
+                        await self.db.execute("UPDATE warranties SET outcome='Requirements met' WHERE channel_id=?", (channel.id,))
+                    elif now >= deadline-3600:
+                        await self.db.execute("UPDATE warranties SET reminded=1 WHERE channel_id=?", (channel.id,))
+                    return ""
+                reason = " and ".join(missing)
+                if now < deadline:
+                    if now >= deadline-3600 and not row["reminded"] and time.time() < deadline:
+                        actions = []
+                        if not vouch:
+                            actions.append(f"post an unedited vouch with an item screenshot in <#{row['vouch_channel']}>")
+                        if "monitoring form" in missing:
+                            actions.append("submit the monitoring form from your delivery DM")
+                        await channel.send(
+                            f"<@{row['owner_id']}> please " + " and ".join(actions)
+                            + f" by <t:{int(deadline)}:t> (<t:{int(deadline)}:R>) to keep your warranty ♡",
+                            allowed_mentions=discord.AllowedMentions(
+                                users=[discord.Object(id=row["owner_id"])], roles=False, everyone=False))
+                        await self.db.execute("UPDATE warranties SET reminded=1 WHERE channel_id=?", (channel.id,))
+                    return f"Ticket kept open until <t:{int(deadline)}:R> or submission of the missing {reason}."
+                outcome = "Voided warranty — missing " + reason
+                await self.db.execute("UPDATE warranties SET outcome=? WHERE channel_id=?", (outcome, channel.id))
+                row = await self.row(channel.id)
+            if not row["renamed"] and row["outcome"].startswith("Voided"):
+                if channel.name != "voided":
+                    await channel.edit(name="voided", reason=row["outcome"])
+                await self.db.execute("UPDATE warranties SET renamed=1 WHERE channel_id=?", (channel.id,))
+            return ""
+
+    async def hold(self, channel):
+        try:
+            return await self.evaluate(channel, closing=True)
+        except Exception:
+            log.exception("Warranty check failed for %s", channel.id)
+            return "Ticket kept open. Check Chim's vouch history access and Manage Channels permission."
+
+    @tasks.loop(seconds=60)
+    async def check(self):
+        if not self.bot.is_ready():
+            return
+        try:
+            now = time.time()
+            due = await self.db.fetchall(
+                """SELECT w.channel_id,t.guild_id FROM warranties w JOIN tickets t USING(channel_id)
+                   WHERE t.closed=0 AND ((outcome IS NULL AND
+                   ((reminded=0 AND started<=?) OR started<=?)) OR
+                   (outcome LIKE 'Voided%' AND renamed=0)) ORDER BY started""", (now-REMINDER,now-WINDOW))
+            for row in due:
+                try:
+                    guild = self.bot.get_guild(row["guild_id"])
+                    channel = guild and guild.get_channel(row["channel_id"])
+                    if channel:
+                        await self.evaluate(channel)
+                except Exception:
+                    log.exception("Retrying warranty for ticket %s next minute", row["channel_id"])
+        except Exception:
+            log.exception("Warranty scheduler failed, retrying next minute")
+
+
+async def setup(bot):
+    await bot.add_cog(Warranty(bot))

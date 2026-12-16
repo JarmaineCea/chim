@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
@@ -18,7 +20,7 @@ def parse_colour(value: str | None) -> discord.Colour:
 
 
 def make_embed(message: str, title: str | None, colour: str | None, guild: discord.Guild) -> discord.Embed:
-    embed = discord.Embed(title=title, description=message, colour=parse_colour(colour))
+    embed = discord.Embed(title=spaced(title, 256), description=spaced(message, 4096), colour=parse_colour(colour))
     embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else None)
     return embed
 
@@ -39,10 +41,16 @@ class Messaging(commands.Cog):
         channel = channel or interaction.channel
         text = message.replace("\\n", "\n")
         try:
-            if embed:
+            card = await cards.resolve(self.bot.db, interaction.guild, interaction.user, text)
+            if card:
+                perms = channel.permissions_for(interaction.user)
+                if not (perms.view_channel and perms.manage_messages and perms.send_messages):
+                    return await interaction.response.send_message("Check your destination permissions.", ephemeral=True)
+                await channel.send(**card)
+            elif embed:
                 await channel.send(embed=make_embed(text, title, colour, interaction.guild))
             else:
-                await channel.send(text, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
+                await channel.send(spaced(text), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
         except discord.Forbidden:
             return await interaction.response.send_message(f"I can't send messages in {channel.mention}.", ephemeral=True)
         await interaction.response.send_message(f"Sent to {channel.mention}.", ephemeral=True)
@@ -56,11 +64,14 @@ class Messaging(commands.Cog):
                  embed: bool = True, title: str | None = None):
         text = message.replace("\\n", "\n")
         try:
-            if embed:
+            card = await cards.resolve(self.bot.db, interaction.guild, member, text)
+            if card:
+                await member.send(**card)
+            elif embed:
                 await member.send(embed=make_embed(text, title or f"Message from {interaction.guild.name}",
                                                    None, interaction.guild))
             else:
-                await member.send(text)
+                await member.send(spaced(text))
         except discord.Forbidden:
             return await interaction.response.send_message(
                 f"I couldn't DM {member.mention} — they probably have DMs turned off.", ephemeral=True)
@@ -79,6 +90,8 @@ class Messaging(commands.Cog):
         if not members:
             return await interaction.response.send_message("Nobody (non-bot) has that role.", ephemeral=True)
 
+        text = message.replace("\\n", "\n")
+        await cards.resolve(self.bot.db, interaction.guild, members[0], text)
         await interaction.response.send_message(
             f"Sending to {len(members)} member(s). This takes about {len(members) * 1.5:.0f}s…", ephemeral=True)
         embed = make_embed(message.replace("\\n", "\n"), title or f"Message from {interaction.guild.name}",
@@ -88,7 +101,11 @@ class Messaging(commands.Cog):
         try:
             for m in members:
                 try:
-                    await m.send(embed=embed)
+                    card = await cards.resolve(self.bot.db, interaction.guild, m, text)
+                    if card:
+                        await m.send(**card)
+                    else:
+                        await m.send(embed=embed)
                     sent += 1
                 except discord.HTTPException:
                     failed += 1

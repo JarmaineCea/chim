@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amaya · Shop ledger</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<body>
+<aside>
+<div class="brand"><svg viewBox="0 0 56 54" width="45" aria-hidden="true"><path d="M6 22L7 6Q8 3 12 6L23 13Q28 12 34 13L45 5Q49 3 49 9L50 23C60 54 -6 54 6 22Z" fill="#ffb3c8" stroke="#402d39" stroke-width="2.5"/><path d="M18 26v3m20-3v3m-15 3q2 5 5 0q3 5 5 0" stroke="#402d39" stroke-width="3" stroke-linecap="round" fill="none"/><path d="M41 10C29 -1 29 17 40 15C44 27 56 12 45 11C52 -1 36 -3 41 10" fill="#fff6cf" stroke="#402d39" stroke-width="1.6"/></svg><div>amaya<span>SHOP LEDGER</span></div></div>
+<nav aria-label="Shop"><button data-page="Overview">Overview</button><button data-page="Orders">Orders</button><button data-page="Expenses">Expenses</button><button data-page="Refunds">Refunds</button><button data-page="Ledger">Ledger</button></nav>
+<div class="sidefoot"><button id="guide">How it works</button><div id="shopSelect"></div><div class="sync"><i></i><span id="sync">Connecting…</span><button title="Refresh orders" id="refresh" aria-label="Refresh orders"></button></div></div>
+</aside>
+<main>
+<header><div><span id="date"></span><h1 id="heading">Overview</h1></div><div class="tools"><select id="range" aria-label="Reporting period"><option value="7">Last 7 days</option><option value="today">Today</option><option value="month" selected>This month</option><option value="last">Last month</option><option value="year">This year</option><option value="all">All time</option><option value="custom">Custom dates</option></select><button id="export" aria-label="Export CSV" title="Export CSV"></button><button class="primary" id="add">＋ Add entry</button></div></header>
+<div id="custom" hidden><label>From<input id="from" type="date"></label><label>To<input id="to" type="date"></label></div>
+<div id="error" role="alert" hidden></div>
+<div id="overview"></div>
+<section id="records" class="panel">
+<div class="bar"><h2 id="listTitle">Recent activity</h2><div id="filters"><input type="search" id="query" placeholder="Search entries" aria-label="Search entries"><select id="filter" aria-label="Entry status"></select></div><button id="see" class="plain">View ledger →</button></div>
+<div class="scroll"><table><thead id="cols"></thead><tbody id="rows"></tbody></table></div><div id="pages"></div>
+</section>
+<footer>Philippine pesos · Manila time <span>Private on this PC</span></footer>
+</main>
+<dialog id="modal"><div class="bar"><h2 id="modalTitle"></h2><button type="button" id="close" aria-label="Close">×</button></div><div id="inside"></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

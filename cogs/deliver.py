@@ -3,17 +3,27 @@ import os
 from typing import Optional
 
 import discord
+from utils.spacing import spaced
 from discord import app_commands
 from discord.ext import commands
 
 from monitoring import MonitorFormButton
+from cogs.warranty import vouch_url as server_vouch_url
 
 log = logging.getLogger("amaya.deliver")
 
 B = "\u2800"
 FORM_EMOJI = "📝"
 VOUCH_EMOJI = "💗"
-HEADER_LINE = f"_ _ {B}{B}**delivery from {os.getenv('SHOP_NAME') or 'Chim'}** ♡"
+DELIVERY_HEADER = (
+    "\u3164",
+    f"_ _ {B}{B}**delivery from [ 猫 amaya ♡](<https://discord.com/invite/EsWBG4kA76>)**  <:040:1498665961354694767>  ",
+    "_ _  ·  thank   you for  choosing  amaya !",
+    "_ _  ·  please  check your account  asap",
+    "_ _  ·  report   issues   through  a  ticket",
+    "_ _  ·  keep  your  login   details  private",
+    "_ _  ·  vouch within  12 hrs for warranty",
+)
 
 
 def clean(s: str) -> str:
@@ -22,12 +32,7 @@ def clean(s: str) -> str:
 
 def build_account_message(item, email, password, profile, monitoring) -> str:
     lines = [
-        HEADER_LINE,
-        "_ _  ·  thank you for your order !",
-        "_ _  ·  please  check your account  asap",
-        "_ _  ·  report   issues   through  a  ticket",
-        "_ _  ·  keep  your  login   details  private",
-        "_ _  ·  vouch within  10 hrs for warranty",
+        *DELIVERY_HEADER,
         "",
         f"_ _ {B}📎    {B}—{B} *{item}*",
         f"_ _ 💌    : `{clean(email)}`",
@@ -48,27 +53,22 @@ def build_account_message(item, email, password, profile, monitoring) -> str:
 def build_custom_message(item, details, style, note) -> str:
     body = details if style == "plain" else f"`{clean(details)}`"
     lines = [
-        HEADER_LINE,
-        "_ _  ·  thank you for your order !",
-        "_ _  ·  please  check your item  asap",
-        "_ _  ·  report   issues   through  a  ticket",
-        "_ _  ·  keep  your  item   private",
-        "_ _  ·  vouch within  10 hrs for warranty",
+        *DELIVERY_HEADER,
         "",
         f"_ _ {B}📎    {B}—{B} *{item}*",
-        f"_ _ 🎁    : {body}",
+        f"_ _ 💌    :  {body}",
     ]
     if note:
-        lines += ["", f"_ _ 💬    : {note}"]
+        lines.append(f"_ _ 🎫    :  {note}")
     return "\n".join(lines)
 
 
-def build_view(with_form: bool) -> Optional[discord.ui.View]:
+def build_view(with_form: bool, guild_id=None) -> Optional[discord.ui.View]:
     view = discord.ui.View(timeout=None)
     if with_form:
         view.add_item(MonitorFormButton(emoji=FORM_EMOJI))
 
-    vouch_url = os.getenv("VOUCH_CHANNEL_URL")
+    vouch_url = server_vouch_url(guild_id) if guild_id else os.getenv("VOUCH_CHANNEL_URL")
     if vouch_url and vouch_url.startswith("http"):
         view.add_item(
             discord.ui.Button(
@@ -102,23 +102,26 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
 
         # Tell staff (privately) if something isn't configured, instead of silently skipping it
         warnings = []
-        vouch_url = os.getenv("VOUCH_CHANNEL_URL")
+        vouch_url = server_vouch_url(interaction.guild_id)
         if not vouch_url or not vouch_url.startswith("http"):
             warnings.append("⚠️ Vouch button was left out: `VOUCH_CHANNEL_URL` is missing or isn't a link.")
         if with_form and os.getenv("MONITORING_CHANNEL_ID"):
             cid = os.getenv("MONITORING_CHANNEL_ID")
-            if not cid.isdecimal() or not interaction.guild.get_channel(int(cid)):
+            target = interaction.guild.get_channel(int(cid)) if cid.isdecimal() else None
+            if (not isinstance(target, discord.TextChannel)
+                    or target.permissions_for(interaction.guild.default_role).view_channel
+                    or not target.permissions_for(interaction.guild.me).send_messages):
                 return await interaction.response.send_message("Check this server's monitoring channel.", ephemeral=True)
         if with_form and not os.getenv("MONITORING_CHANNEL_ID"):
-            warnings.append("⚠️ `MONITORING_CHANNEL_ID` isn't set, so the monitoring form won't submit.")
+            return await interaction.response.send_message("Set up the monitoring channel before requiring a form.", ephemeral=True)
 
         await interaction.response.defer(ephemeral=True)
 
         try:
-            view = build_view(with_form and bool(os.getenv("MONITORING_CHANNEL_ID")))
+            view = build_view(with_form, interaction.guild_id)
             kwargs = {"view": view} if view else {}
-            await user.send(
-                content, allowed_mentions=discord.AllowedMentions.none(), **kwargs
+            dm = await user.send(
+                spaced(content), allowed_mentions=discord.AllowedMentions.none(), **kwargs
             )
         except discord.Forbidden as err:
             if err.code == 50007:
@@ -136,6 +139,14 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
             return await interaction.followup.send(
                 "❌ Something went wrong sending the DM.", ephemeral=True
             )
+
+        try:
+            warnings.append(await self.bot.get_cog("Warranty").start(
+                interaction.channel_id, dm=dm, seller=interaction.user.id,
+                monitoring=with_form, recipient=user.id))
+        except Exception:
+            log.exception("Warranty registration failed in %s", interaction.channel_id)
+            warnings.append("Already delivered. Check this warranty manually.")
 
         # Optional log. Never includes passwords/codes, only who/what.
         log_id = os.getenv("DELIVERY_LOG_CHANNEL_ID")
@@ -169,7 +180,7 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
         email="Account email",
         password="Account password",
         profile="Profile / PIN (leave empty for n/a)",
-        monitoring="Include the warranty monitoring form button (default: yes)",
+        monitoring="Require a monitoring form as well as a vouch (default: no)",
     )
     async def account(
         self,
@@ -185,7 +196,7 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
             return await interaction.response.send_message(
                 "❌ You can't deliver to a bot.", ephemeral=True
             )
-        with_form = bool(os.getenv("MONITORING_CHANNEL_ID")) if monitoring is None else monitoring
+        with_form = monitoring is True
         content = build_account_message(item, email, password, profile or "n/a", with_form)
         await self._deliver(interaction, "account", user, item, content, with_form)
 
@@ -197,8 +208,9 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
         user="Who bought it",
         item="Item name",
         details="The code/link/etc. (type \\n for a new line)",
-        style="How to show it (default: code, easy to copy)",
+        style="How to show it (default: plain text)",
         note="Optional message to the customer",
+        monitoring="Require a monitoring form as well as a vouch (default: no)",
     )
     @app_commands.choices(
         style=[
@@ -214,6 +226,7 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
         details: str,
         style: Optional[app_commands.Choice[str]] = None,
         note: Optional[str] = None,
+        monitoring: bool = False,
     ):
         if user.bot:
             return await interaction.response.send_message(
@@ -222,10 +235,12 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
         content = build_custom_message(
             item,
             details.replace("\\n", "\n"),
-            style.value if style else "code",
+            style.value if style else "plain",
             note,
         )
-        await self._deliver(interaction, "custom", user, item, content, False)
+        if monitoring:
+            content += "\n_ _  please submit your monitoring form within 12 hrs too."
+        await self._deliver(interaction, "custom", user, item, content, monitoring)
 
 
 async def setup(bot):

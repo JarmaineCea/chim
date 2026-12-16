@@ -14,14 +14,32 @@ import re
 import time
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
 from utils.spacer import widen
 from utils.transcript import build_transcript
+from cogs.warranty import vouch_url
 
 log = logging.getLogger("tickets")
 TICKET_SUFFIX_RE = re.compile(r"[.．]([^.]*)$")
+
+
+def _looks_like_ticket(channel):
+    return ("ticket" in channel.name.casefold()
+            or "ticket" in getattr(channel.category, "name", "").casefold()
+            or bool(TICKET_SUFFIX_RE.search(channel.name)))
+
+
+def _done_name(name: str) -> bool:
+    return bool(re.match(r"^done(?:$|[.\uff0e\u3002-])", name.casefold()))
+
+
+def _stage_category(guild, stage):
+    matches = [c for c in guild.categories if c.name.strip().casefold() == stage]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _clean_channel_part(value: str) -> str:
@@ -83,6 +101,13 @@ PRESET = {
         ("did you vouch us?", "no vouch = no replacement or refund", True, False),
     ],
 }
+
+
+def panel_name(label: str) -> str:
+    label = label.strip()
+    if label.casefold().endswith(" panel"):
+        return label
+    return label[:1].upper() + label[1:] + " Panel"
 
 
 def slug(text: str) -> str:
@@ -166,6 +191,64 @@ class CloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ticket:c
         await interaction.response.send_message("Close this ticket?", view=ConfirmCloseView(), ephemeral=True)
 
 
+SHOP_FOOTER = "猫 amaya ♡"
+ORDER_GREETING = (
+    "yahalloo, thank you for placing an order!\n"
+    "please ping **staff** once for fast transaction~"
+)
+COMPLETION_MESSAGE = (
+    "\u200e\u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u200e \u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\n"
+    " \u00a0\u00a0yahallo {user}!\n"
+    " \u00a0\u00a0your  order  is now completed \u00a0(\u02f6\u1d54 \u1d55 \u1d54\u02f6)\n"
+    " \u00a0\u00a0thank \u00a0you  \u00a0sm \u00a0for \u00a0trusting \u00a0amaya's! \n"
+    " \u00a0\u00a0**pls {vouch} within 12 hrs for warranty**\n"
+    " \u00a0\u00a0till ur next transaction with us lovey~\n"
+    "\u200e\u200e \u200e \u200e\u200e \u200e \u200e \u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u200e \u200e \u200e \u200e \u200e \u200e \u200e"
+)
+ORDER_INSTRUCTIONS = (
+    "\u3164\n"
+    "hello, {opener}! type ` .pay ` for the payment method.\n"
+    "\u3164"
+)
+
+
+def opening_message(ping: str, kind: str, answers: list[tuple[str, str]]) -> dict:
+    order = kind.casefold() == "order"
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.TextDisplay(ping))
+    if order:
+        view.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(ORDER_GREETING), accent_colour=OPEN_COLOUR))
+    fields = []
+    for label, value in answers:
+        title = spaced(discord.utils.escape_markdown(label))
+        answer = spaced(discord.utils.escape_markdown(value or "N/A"))
+        fields.append(f"**{title}**\n{answer}")
+    if not fields:
+        fields.append("a staff member will be with you soon.")
+    # Let Discord add its small component gap between each label/answer pair.
+    blocks = fields if order else ["\n\n".join(fields)]
+    blocks[-1] += f"\n-# {SHOP_FOOTER}"
+    view.add_item(discord.ui.Container(
+        *(discord.ui.TextDisplay(block) for block in blocks), accent_colour=OPEN_COLOUR))
+    view.add_item(discord.ui.ActionRow(ClaimButton(), CloseButton()))
+    # Long custom forms may exceed Discord's component text budget. Keep every answer.
+    if view.content_length() <= 4000 and sum(len(block.encode("utf-16-le")) for block in blocks) <= 7600:
+        return {"view": view}
+
+    embed = discord.Embed(colour=OPEN_COLOUR)
+    for label, value in answers:
+        embed.add_field(name=spaced(label, 256), value=spaced(value or "N/A", 1024), inline=False)
+    embed.set_footer(text=SHOP_FOOTER)
+    embeds = [embed]
+    if order:
+        embeds.insert(0, discord.Embed(description=ORDER_GREETING, colour=OPEN_COLOUR))
+    buttons = discord.ui.View(timeout=None)
+    buttons.add_item(ClaimButton())
+    buttons.add_item(CloseButton())
+    return {"content": ping, "embeds": embeds, "view": buttons, "file": widen(embed)}
+
+
 class ConfirmCloseView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=60)
@@ -219,17 +302,20 @@ class BulkCloseView(discord.ui.View):
     async def _run(self, interaction: discord.Interaction, channels: list[discord.TextChannel]) -> None:
         self.stop()
         await interaction.response.edit_message(content=f"Closing {len(channels)} ticket(s)…", view=None)
-        done = 0
+        done = held = 0
         for ch in channels:
             if not await self.cog.open_ticket_row(ch.id):
                 continue  # already closed by someone else
+            if await self.cog.bot.get_cog("Warranty").hold(ch):
+                held += 1
+                continue
             try:
                 await ch.send("closing ticket and saving the transcript…")
             except discord.HTTPException:
                 pass
             await self.cog.finish_close(ch, self.staff, self.reason, self.config, delay=1)
             done += 1
-        await interaction.edit_original_response(content=f"Closed {done} ticket(s). Transcripts are in the transcript channel.")
+        await interaction.edit_original_response(content=f"Closed {done} ticket(s). Transcripts are in the transcript channel." + (f" Kept {held} open for warranty checks." if held else ""))
 
 
 # ----------------------------------------------------------------- modals --
@@ -250,7 +336,7 @@ class TicketFormModal(discord.ui.Modal):
             self.fields.append((q["label"], ti))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        answers = [(label, ti.value.strip()) for label, ti in self.fields]
+        answers = [(label, ti.value) for label, ti in self.fields]
         await self.cog.create_ticket(interaction, self.ttype, answers)
 
 
@@ -304,6 +390,26 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
     async def open_ticket_row(self, channel_id: int):
         return await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ? AND closed = 0", (channel_id,))
 
+    async def move_queued_ticket(self, channel) -> str | None:
+        """Return a private staff note, or None outside an active ticket."""
+        if not isinstance(channel, discord.TextChannel) or not await self.open_ticket_row(channel.id):
+            return None
+        if _done_name(channel.name) or getattr(channel.category, "name", "").strip().casefold() == "done":
+            return None
+        destination = _stage_category(channel.guild, "processing")
+        if destination is None:
+            return " Move skipped. The server needs exactly one category named Processing."
+        if channel.category_id == destination.id:
+            return ""
+        try:
+            await channel.edit(category=destination, sync_permissions=False, reason="Ticket order queued")
+        except discord.Forbidden:
+            return " Move failed. Check Chim's Manage Channels permission for the ticket and Processing."
+        except discord.HTTPException:
+            log.exception("Could not move ticket %s to Processing", channel.id)
+            return " Move failed. Check that Processing has space and move the ticket manually."
+        return " Ticket moved to Processing."
+
     async def build_panel_view(self, guild_id: int) -> discord.ui.View:
         view = discord.ui.View(timeout=None)
         for t in await self.get_types(guild_id):
@@ -318,7 +424,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             channel = guild.get_channel(p["channel_id"])
             try:
                 msg = await channel.fetch_message(p["message_id"])
-                await msg.edit(view=view)
+                await cards.refresh_panel(msg, view)
                 updated += 1
             except (AttributeError, discord.NotFound):
                 await self.db.execute("DELETE FROM ticket_panels WHERE message_id = ?", (p["message_id"],))
@@ -326,21 +432,54 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 pass  # can't see that channel anymore
         return updated
 
+    async def ticket_details(self, row):
+        ticket = dict(row)
+        if not ticket.get("panel_name") or not ticket.get("original_name"):
+            kind = await self.db.fetchone(
+                "SELECT name, label FROM ticket_types WHERE guild_id=? AND id=?",
+                (ticket["guild_id"], ticket["type_id"]))
+            if kind:
+                ticket["panel_name"] = ticket.get("panel_name") or panel_name(kind["label"])
+                # Tickets predating name snapshots used this deterministic channel name.
+                ticket["original_name"] = ticket.get("original_name") or (
+                    f"{slug(kind['name'])}{NAME_SEP}{ticket['number']:04d}")
+        for field in ("panel_name", "original_name", "current_name"):
+            ticket[field] = ticket.get(field) or "Unavailable"
+        ticket["moderator_id"] = ticket["claimed_by"] or ticket["closed_by"]
+        warranty = await self.db.fetchone("SELECT outcome FROM warranties WHERE channel_id=?", (ticket["channel_id"],))
+        if warranty:
+            ticket["warranty"] = warranty["outcome"] or "Pending"
+        return ticket
+
     async def closed_layout(self, t, *, filename: str | None = None,
                             edit_button: bool = False) -> discord.ui.LayoutView:
         """The 'ticket closed' card used in the transcript channel and the DM."""
-        ttype = await self.db.fetchone("SELECT label FROM ticket_types WHERE id = ?", (t["type_id"],)) if t["type_id"] else None
+        t = await self.ticket_details(t)
+        moderator = f"**<@{t['moderator_id']}>**" if t["moderator_id"] else "Unassigned"
+        current = t["current_name"].replace(chr(96), "ʼ")
+        original = t["original_name"].replace(chr(96), "ʼ")
         lines = [
-            "### ticket closed",
-            f"• **ticket id:** {t['number']:04d}",
-            f"• **type:** {ttype['label'] if ttype else 'unknown'}",
-            f"• **opened by:** <@{t['owner_id']}>",
-            f"• **closed by:** " + (f"<@{t['closed_by']}>" if t["closed_by"] else "unknown"),
-            f"• **claimed by:** " + (f"<@{t['claimed_by']}>" if t["claimed_by"] else "not claimed"),
-            f"• **opened:** " + (f"<t:{t['opened_ts']}:f>" if t["opened_ts"] else "unknown"),
-            f"• **closed:** " + (f"<t:{t['closed_ts']}:f>" if t["closed_ts"] else "unknown"),
-            f"• **reason:** {t['reason'] or 'no reason specified'}",
+            "### Ticket Closed",
+            "**Ticket Owner**",
+            f"**<@{t['owner_id']}>**",
+            "**Ticket Name**",
+            f"Current: `{current}` Original: `{original}`",
+            "**Panel Name**",
+            discord.utils.escape_markdown(t["panel_name"]),
+            "**Count**",
+            str(t["number"]),
+            "**Moderator**",
+            moderator,
         ]
+        if t.get("warranty"):
+            lines.append("**Warranty:** " + t["warranty"])
+        if t["closed_by"] and t["closed_by"] != t["moderator_id"]:
+            lines.append(f"**Closed by:** <@{t['closed_by']}>")
+        if t["opened_ts"]:
+            lines.append(f"**Opened:** <t:{t['opened_ts']}:f>")
+        if t["closed_ts"]:
+            lines.append(f"**Closed:** <t:{t['closed_ts']}:f>")
+        lines.append("**Reason:** " + (t["reason"] or "No reason specified")[:1000])
         container = discord.ui.Container(discord.ui.TextDisplay("\n".join(lines)))
         if filename:
             container.add_item(discord.ui.File(f"attachment://{filename}"))
@@ -389,6 +528,8 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             category = guild.get_channel(ttype["category_id"] or config["category_id"] or 0)
             if not isinstance(category, discord.CategoryChannel):
                 category = None
+            if ttype["name"].casefold() == "order":
+                category = _stage_category(guild, "noted") or category
             try:
                 channel = await guild.create_text_channel(
                     name=f"{slug(ttype['name'])}{NAME_SEP}{number:04d}", category=category, overwrites=overwrites,
@@ -403,20 +544,25 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                     topic=f"{ttype['label']} ticket for {user} ({user.id})", reason=f"Ticket opened by {user}")
 
             await self.db.execute(
-                "INSERT INTO tickets (channel_id, guild_id, owner_id, number, type_id, opened_ts) VALUES (?, ?, ?, ?, ?, ?)",
-                (channel.id, guild.id, user.id, number, ttype["id"], int(time.time())))
+                """INSERT INTO tickets (channel_id, guild_id, owner_id, number, type_id, opened_ts,
+                   original_name, panel_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (channel.id, guild.id, user.id, number, ttype["id"], int(time.time()),
+                 channel.name, panel_name(ttype["label"])))
 
-        embed = discord.Embed(colour=OPEN_COLOUR)
-        for label, value in answers:
-            embed.add_field(name=label, value=value or "N/A", inline=False)
-        if not answers:
-            embed.description = "a staff member will be with you soon."
         ping = f"{user.mention} {staff_role.mention}" if staff_role else user.mention
-        view = discord.ui.View(timeout=None)
-        view.add_item(ClaimButton())
-        view.add_item(CloseButton())
-        await channel.send(content=ping, embed=embed, view=view, file=widen(embed),
-                           allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        await channel.send(
+            **opening_message(ping, ttype["name"], answers),
+            allowed_mentions=discord.AllowedMentions(
+                users=[user], roles=[staff_role] if staff_role else False, everyone=False),
+        )
+        if ttype["name"].casefold() == "order":
+            try:
+                await channel.send(
+                    ORDER_INSTRUCTIONS.format(opener=user.mention),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.HTTPException:
+                log.exception("Could not post order instructions in channel %s", channel.id)
         await interaction.followup.send(f"Your ticket has been created: {channel.mention}", ephemeral=True)
 
     # ---------- claim / close ----------
@@ -446,20 +592,20 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         if not is_staff(interaction.user, staff_id):
             return await interaction.response.send_message("Only staff and admins can close tickets.", ephemeral=True)
 
-        if interaction.message is not None and interaction.message.flags.ephemeral:
-            # pressed "Close" on the confirm prompt
-            await interaction.response.edit_message(content="Closing…", view=None)
-            await channel.send("closing ticket and saving the transcript…")
-        else:
-            await interaction.response.send_message("closing ticket and saving the transcript…")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        hold = await self.bot.get_cog("Warranty").hold(channel)
+        if hold:
+            return await interaction.edit_original_response(content=hold)
+        await interaction.edit_original_response(content="Closing.")
+        await channel.send("closing ticket and saving the transcript.")
         await self.finish_close(channel, interaction.user, reason, config, delay=5)
 
     async def finish_close(self, channel: discord.TextChannel, closer: discord.Member, reason: str | None,
                            config, *, delay: float) -> None:
         """Mark closed, post transcript + DM, then delete the channel."""
         await self.db.execute(
-            "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ? WHERE channel_id = ?",
-            (closer.id, int(time.time()), reason, channel.id))
+            "UPDATE tickets SET closed = 1, closed_by = ?, closed_ts = ?, reason = ?, current_name = ? WHERE channel_id = ?",
+            (closer.id, int(time.time()), reason, channel.name, channel.id))
         ticket = await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ?", (channel.id,))
         guild = channel.guild
         opener = guild.get_member(ticket["owner_id"])
@@ -468,13 +614,22 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 opener = await self.bot.fetch_user(ticket["owner_id"])
             except discord.HTTPException:
                 opener = None
+        ticket = await self.ticket_details(ticket)
+        mod_id = ticket["moderator_id"]
+        moderator = closer if mod_id == closer.id else guild.get_member(mod_id)
+        if moderator is None and mod_id:
+            try:
+                moderator = await self.bot.fetch_user(mod_id)
+            except discord.HTTPException:
+                pass
         filename = f"transcript-{ticket['number']:04d}.html"
 
         # Transcript channel: summary card + file + Edit Reason button
         log_channel = guild.get_channel(config["log_channel_id"]) if config and config["log_channel_id"] else None
         if log_channel:
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename)
+                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename,
+                                              ticket=ticket, moderator=moderator)
                 view = await self.closed_layout(ticket, filename=filename, edit_button=True)
                 msg = await log_channel.send(view=view, file=file, allowed_mentions=discord.AllowedMentions.none())
                 await self.db.execute(
@@ -486,7 +641,8 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         # DM copy for the opener
         if opener:
             try:
-                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename)
+                file = await build_transcript(channel, opener=opener, closed_by=closer, filename=filename,
+                                              ticket=ticket, moderator=moderator)
                 view = await self.closed_layout(ticket, filename=filename)
                 view.children[0].add_item(discord.ui.TextDisplay(f"-# from {guild.name}"))
                 await opener.send(view=view, file=file)
@@ -570,7 +726,11 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         if text and title:
             text = f"**{title}**\n{text}"
         try:
-            msg = await channel.send(content=text, view=view) if text else await channel.send(view=view)
+            card = await cards.resolve(self.db, interaction.guild, interaction.user, text, buttons=view)
+            if card:
+                msg = await channel.send(**card)
+            else:
+                msg = await channel.send(content=spaced(text), view=view) if text else await channel.send(view=view)
         except discord.Forbidden:
             return await interaction.response.send_message(f"I can't post in {channel.mention}.", ephemeral=True)
         except discord.HTTPException:
@@ -633,6 +793,59 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             f"**{len(tickets)}** open ticket(s) found. Pick which to close, or close them all.",
             view=view, ephemeral=True)
 
+    async def send_completion(self, channel, owner_id):
+        # Claim once even if Discord repeats the update or the name changes again.
+        async with self.db.conn.execute(
+            """UPDATE tickets SET completion_sent=1
+               WHERE channel_id=? AND closed=0 AND completion_sent=0""", (channel.id,)
+        ) as cursor:
+            claimed = cursor.rowcount
+        await self.db.conn.commit()
+        if not claimed:
+            return
+        link = vouch_url(getattr(channel.guild, "id", None))
+        vouch = f"[vouch]({link})" if link else "vouch"
+        try:
+            await channel.send(
+                spaced(COMPLETION_MESSAGE.format(user=f"<@{owner_id}>", vouch=vouch)),
+                allowed_mentions=discord.AllowedMentions(
+                    users=[discord.Object(id=owner_id)], roles=False, everyone=False),
+                suppress_embeds=True,
+            )
+        except discord.HTTPException:
+            await self.db.execute("UPDATE tickets SET completion_sent=0 WHERE channel_id=?", (channel.id,))
+            log.exception("Could not send completion message in ticket %s", channel.id)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_update(self, before, after):
+        if (not isinstance(after, discord.TextChannel)
+                or before.name == after.name or not _done_name(after.name)):
+            return
+        ticket = await self.open_ticket_row(after.id)
+        if not ticket and not _looks_like_ticket(before):
+            return
+        # Both manual renames and /ticket rename produce this event.
+        if ticket and not _done_name(before.name):
+            try:
+                await self.bot.get_cog("Warranty").start(after.id)
+            except Exception:
+                log.exception("Warranty setup failed in %s", after.id)
+            await self.send_completion(after, ticket["owner_id"])
+        queue = self.bot.get_cog("Queue")
+        if ticket and queue:
+            try:
+                await queue.deliver_ticket(ticket["guild_id"], after.id)
+            except Exception:
+                log.exception("Could not sync queue for completed ticket %s", after.id)
+        destination = _stage_category(after.guild, "done")
+        if destination is None or after.category_id == destination.id:
+            return
+        try:
+            await after.edit(category=destination, sync_permissions=False,
+                             reason="Ticket renamed to done")
+        except discord.HTTPException:
+            log.exception("Could not move ticket %s to Done", after.id)
+
     @app_commands.guild_only()
     @app_commands.command(name="rename", description="Rename the current ticket channel")
     @app_commands.describe(
@@ -665,8 +878,18 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
                 ephemeral=True,
             )
 
+        edits = {"name": clean_name}
+        note = ""
+        if _done_name(clean_name):
+            destination = _stage_category(channel.guild, "done")
+            if destination is None:
+                note = " Move skipped. The server needs exactly one category named Done."
+            elif channel.category_id != destination.id:
+                edits.update(category=destination, sync_permissions=False)
+                note = " Moved to **Done**."
+
         try:
-            await asyncio.wait_for(channel.edit(name=clean_name, reason=f"Ticket renamed by {member}"), timeout=15)
+            await asyncio.wait_for(channel.edit(**edits, reason=f"Ticket renamed by {member}"), timeout=15)
         except asyncio.TimeoutError:
             return await interaction.followup.send("Check the channel before retrying. Rename timed out.", ephemeral=True)
         except discord.Forbidden:
@@ -687,7 +910,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             )
 
         await interaction.followup.send(
-            f" Ticket renamed to **{clean_name}**.", ephemeral=True
+            f"Ticket renamed to **{clean_name}**.{note}", ephemeral=True
         )
 
 
@@ -773,9 +996,7 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
             config = await self.get_config(interaction.guild_id)
             if manager or is_staff(member, config["staff_role_id"] if config else None):
                 return True
-        elif manager and ("ticket" in channel.name.casefold()
-                          or "ticket" in getattr(channel.category, "name", "").casefold()
-                          or TICKET_SUFFIX_RE.search(channel.name)):
+        elif manager and _looks_like_ticket(channel):
             return True
         await interaction.followup.send("Use this in a ticket you manage.", ephemeral=True)
         return False

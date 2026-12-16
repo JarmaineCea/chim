@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 
 STYLES = {
     "primary": discord.ButtonStyle.primary,      # blurple
@@ -65,7 +67,14 @@ async def handle_responder_button(interaction: discord.Interaction, row) -> None
         if channel:
             view = discord.ui.View()
             view.add_item(discord.ui.Button(label=f"Go to #{channel.name}", url=channel.jump_url, emoji="➡️"))
-    await interaction.response.send_message(row["response"], view=view, ephemeral=True)
+    try:
+        card = await cards.resolve(interaction.client.db, interaction.guild, interaction.user,
+                                   row["response"], buttons=None if view is discord.utils.MISSING else view)
+    except cards.CardError:
+        return await interaction.response.send_message("This card is unavailable.", ephemeral=True)
+    if card:
+        return await interaction.response.send_message(**card, ephemeral=True)
+    await interaction.response.send_message(spaced(row["response"]), view=view, ephemeral=True)
 
 
 async def build_view(db, message_id: int) -> discord.ui.View:
@@ -98,7 +107,7 @@ async def fetch_panel(interaction: discord.Interaction, message_id: str, kind: s
 
 
 async def refresh(db, message: discord.Message) -> None:
-    await message.edit(view=await build_view(db, message.id))
+    await cards.refresh_panel(message, await build_view(db, message.id))
 
 
 async def panel_autocomplete(interaction: discord.Interaction, current: str, kind: str):

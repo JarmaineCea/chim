@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
@@ -25,9 +27,11 @@ class Roles(commands.GroupCog, group_name="rolepanel", group_description="Button
     async def create(self, interaction: discord.Interaction, channel: discord.TextChannel,
                      title: str = "Pick your roles",
                      description: str = "Click a button to get or remove a role."):
-        embed = discord.Embed(title=title, description=description.replace("\\n", "\n"),
+        embed = discord.Embed(title=spaced(title, 256), description=spaced(description.replace("\\n", "\n"), 4096),
                               colour=discord.Colour.blurple())
-        msg = await channel.send(embed=embed)
+        card = await cards.resolve(self.db, interaction.guild, interaction.user,
+                                   description.replace("\\n", "\n"))
+        msg = await channel.send(**card) if card else await channel.send(embed=embed)
         await self.db.execute("INSERT INTO panels (message_id, channel_id, guild_id, kind) VALUES (?, ?, ?, 'role')",
                               (msg.id, channel.id, interaction.guild_id))
         await interaction.response.send_message(

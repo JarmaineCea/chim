@@ -4,12 +4,14 @@ from __future__ import annotations
 import logging
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
 log = logging.getLogger("welcome")
 
-PLACEHOLDER_HELP = "Placeholders: {mention} {user} {server} {count}"
+PLACEHOLDER_HELP = "Use {embed:name} or text with {mention} {user} {server} {count}"
 
 
 def render(template: str, member: discord.Member) -> str:
@@ -53,17 +55,30 @@ class Welcome(commands.Cog):
             return
         channel = member.guild.get_channel(cfg["channel_id"]) if cfg["channel_id"] else None
         if channel and cfg["message"]:
-            embed = discord.Embed(description=render(cfg["message"], member), colour=discord.Colour.blurple())
+            embed = discord.Embed(description=spaced(render(cfg["message"], member), 4096), colour=discord.Colour.blurple())
             embed.set_author(name=f"Welcome to {member.guild.name}!", icon_url=member.guild.icon.url if member.guild.icon else None)
             embed.set_thumbnail(url=member.display_avatar.url)
             embed.set_footer(text=f"Member #{member.guild.member_count}")
             try:
-                await channel.send(content=member.mention, embed=embed)
-            except discord.HTTPException as e:
+                card = await cards.resolve(self.db, member.guild, member, cfg["message"],
+                                           transform=lambda text: render(text, member))
+                if card:
+                    card["allowed_mentions"] = discord.AllowedMentions(users=[member], roles=False, everyone=False)
+                    await channel.send(**card)
+                else:
+                    await channel.send(content=member.mention, embed=embed)
+            except (discord.HTTPException, cards.CardError) as e:
                 log.warning("Couldn't send welcome in %s: %s", member.guild, e)
         if cfg["dm_message"]:
             try:
-                await member.send(render(cfg["dm_message"], member))
+                card = await cards.resolve(self.db, member.guild, member, cfg["dm_message"],
+                                           transform=lambda text: render(text, member))
+                if card:
+                    await member.send(**card)
+                else:
+                    await member.send(spaced(render(cfg["dm_message"], member)))
+            except cards.CardError as exc:
+                log.warning("Welcome DM skipped: %s", exc)
             except discord.HTTPException:
                 pass  # DMs closed
 
@@ -72,6 +87,7 @@ class Welcome(commands.Cog):
     @app_commands.describe(channel="Where to post welcomes", message=PLACEHOLDER_HELP)
     async def welcome_set(self, interaction: discord.Interaction, channel: discord.TextChannel,
                           message: str = "Hey {mention}, welcome to **{server}**! You're member #{count}."):
+        await cards.resolve(self.db, interaction.guild, interaction.user, message)
         await self.db.execute(
             """INSERT INTO welcome_config (guild_id, channel_id, message, enabled) VALUES (?, ?, ?, 1)
                ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id,
@@ -83,6 +99,7 @@ class Welcome(commands.Cog):
     @welcome.command(name="dm", description="Set a DM sent to new members (leave empty to turn off)")
     @app_commands.describe(message=PLACEHOLDER_HELP)
     async def welcome_dm(self, interaction: discord.Interaction, message: str | None = None):
+        await cards.resolve(self.db, interaction.guild, interaction.user, message)
         await self.db.execute(
             """INSERT INTO welcome_config (guild_id, dm_message) VALUES (?, ?)
                ON CONFLICT(guild_id) DO UPDATE SET dm_message = excluded.dm_message""",

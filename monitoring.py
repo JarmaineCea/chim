@@ -2,6 +2,7 @@ import logging
 import os
 
 import discord
+from utils.spacing import spaced
 
 log = logging.getLogger("amaya.monitoring")
 
@@ -9,53 +10,76 @@ FORM_BUTTON_ID = "monitor_form"
 MODAL_ID = "monitor_form_modal"
 
 
-class MonitoringModal(discord.ui.Modal, title="Monitoring Form"):
-    email = discord.ui.TextInput(label="item's email/number", max_length=100)
-    profile = discord.ui.TextInput(label="profile", max_length=100)
-    sharing = discord.ui.TextInput(label="solo or shared", max_length=100)
-    device = discord.ui.TextInput(label="device type and brand", max_length=100)
-    username = discord.ui.TextInput(label="username", max_length=100)
+def admin_mentions(channel):
+    """Restrict notifications to configured recipients in the destination server."""
+    guild = channel.guild
+    users, roles = [], []
+    for key, lookup, targets in (
+        ("MONITORING_ADMIN_IDS", guild.get_member, users),
+        ("MONITORING_ADMIN_ROLE_IDS", guild.get_role, roles),
+    ):
+        for raw in dict.fromkeys(os.getenv(key, "").replace(",", " ").split()):
+            target = lookup(int(raw)) if raw.isdecimal() else None
+            if not target or target.id == guild.id or not channel.permissions_for(target).view_channel:
+                log.warning("Skipped unavailable monitoring recipient in %s", key)
+                continue
+            if targets is roles and not (target.mentionable or channel.permissions_for(guild.me).mention_everyone):
+                log.warning("Monitoring role is not mentionable")
+                continue
+            targets.append(target)
+    content = " ".join(t.mention for t in roles + users)
+    allowed = discord.AllowedMentions(everyone=False, roles=roles or False,
+                                      users=users or False, replied_user=False)
+    return content or None, allowed
 
-    def __init__(self):
-        super().__init__(custom_id=MODAL_ID)
+
+class MonitoringModal(discord.ui.Modal, title="Monitoring Form"):
+    def __init__(self, delivery_id=None):
+        super().__init__(custom_id=f"{MODAL_ID}:{delivery_id}" if delivery_id else MODAL_ID)
+        self.delivery_id = delivery_id
+        for title in ("Item Name", "Item's Email/Number", "Solo or Shared",
+                      "Device Type and Brand", "Username"):
+            self.add_item(discord.ui.Label(text=title, component=discord.ui.TextInput(max_length=100)))
+
+    def submission_layout(self, user, mentions):
+        view = discord.ui.LayoutView(timeout=None)
+        if mentions:
+            view.add_item(discord.ui.TextDisplay(mentions))
+        lines = ["### New Monitoring Form"]
+        for field in self.children:
+            answer = spaced(discord.utils.escape_markdown(field.component.value))
+            lines.extend((f"**{field.text}**", discord.utils.escape_mentions(answer)))
+        lines.extend(("**Submitted by**", f"**{user.mention}**"))
+        timestamp = discord.utils.format_dt(discord.utils.utcnow(), style="f")
+        view.add_item(discord.ui.Container(
+            discord.ui.TextDisplay("\n".join(lines)),
+            discord.ui.TextDisplay(f"-# User ID: {user.id} • {timestamp}"),
+        ))
+        return view
 
     async def on_submit(self, interaction: discord.Interaction):
-        channel_id = os.getenv("MONITORING_CHANNEL_ID")
-        if not channel_id:
-            await interaction.response.send_message(
-                "❌ Monitoring form isn't set up yet. Please open a ticket."
-            )
-            return
+        channel_id = os.getenv("MONITORING_CHANNEL_ID", "")
+        if not channel_id.isdecimal():
+            return await interaction.response.send_message(
+                "Monitoring isn't set up yet. Please open a ticket.", ephemeral=True)
 
-        embed = discord.Embed(color=0xFFB6C1, title="New Monitoring Form")
-        embed.add_field(name="Item's email/number", value=self.email.value, inline=False)
-        embed.add_field(name="Profile", value=self.profile.value, inline=True)
-        embed.add_field(name="Solo / Shared", value=self.sharing.value, inline=True)
-        embed.add_field(name="Device", value=self.device.value, inline=False)
-        embed.add_field(name="Username", value=self.username.value, inline=False)
-        embed.add_field(
-            name="Submitted by",
-            value=f"{interaction.user.mention} ({interaction.user})",
-            inline=False,
-        )
-        embed.set_footer(text=f"User ID: {interaction.user.id}")
-        embed.timestamp = discord.utils.utcnow()
-
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             channel = await interaction.client.fetch_channel(int(channel_id))
-            if not isinstance(channel, discord.TextChannel) or channel.permissions_for(channel.guild.default_role).view_channel:
+            if (not isinstance(channel, discord.TextChannel)
+                    or channel.permissions_for(channel.guild.default_role).view_channel):
                 raise ValueError("Monitoring requires a private staff channel")
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except Exception as err:
-            log.error(" Monitoring form send failed: %s", err)
-            await interaction.response.send_message(
-                "  Couldn't submit your form. Please open a ticket."
-            )
-            return
-
-        await interaction.response.send_message(
-            "Monitoring form submitted. Thank you."
-        )
+            content, allowed = admin_mentions(channel)
+            await channel.send(view=self.submission_layout(interaction.user, content),
+                               allowed_mentions=allowed)
+        except (discord.HTTPException, ValueError):
+            log.exception("Monitoring form send failed")
+            return await interaction.followup.send(
+                "Couldn't submit your form. Please open a ticket.", ephemeral=True)
+        if self.delivery_id:
+            await interaction.client.get_cog("Warranty").record_form(
+                self.delivery_id, interaction.user.id, channel.guild.id, interaction.created_at.timestamp())
+        await interaction.followup.send("Monitoring form submitted. Thank you.", ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
         log.error("❌ Monitoring modal error: %s", error)
@@ -75,7 +99,7 @@ class MonitorFormButton(discord.ui.Button):
         )
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(MonitoringModal())
+        await interaction.response.send_modal(MonitoringModal(interaction.message.id))
 
 
 class MonitorFormView(discord.ui.View):

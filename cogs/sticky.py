@@ -1,10 +1,13 @@
 import re
+import secrets
 
 import discord
+from utils.spacing import spaced
+from utils import cards
 from discord import app_commands
 from discord.ext import commands
 
-from sticky_data import load_sticky_data, save_sticky_data
+from sticky_data import STICKY_NONCE, load_sticky_data, save_sticky_data
 
 
 ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
@@ -18,7 +21,7 @@ def make_view(buttons):
     for button in buttons[:2]:
         view.add_item(
             discord.ui.Button(
-                label=button.get("label") or "Open link",
+                label=spaced(button.get("label"), 80) or "Open link",
                 style=discord.ButtonStyle.link,
                 url=button["url"],
                 emoji=button.get("emoji"),
@@ -93,13 +96,22 @@ def buttons_from_message(message):
     return buttons
 
 
-async def post_sticky(channel, sticky):
+async def post_sticky(channel, sticky, db=None):
+    # Private send identifier, never included in the displayed text.
+    nonce = STICKY_NONCE + secrets.token_hex(8)
+    if db and sticky.get("saved_card"):
+        payload = await cards.resolve(db, channel.guild, channel.guild.me, sticky["content"],
+                                      buttons=make_view(sticky.get("buttons", [])))
+        if payload:
+            payload["allowed_mentions"] = make_allowed_mentions(channel.guild, sticky)
+            return await channel.send(nonce=nonce, **payload)
     embeds = [
         discord.Embed.from_dict(raw)
         for raw in sticky.get("embeds", [])[:10]
     ]
     return await channel.send(
-        content=sticky.get("content") or None,
+        nonce=nonce,
+        content=spaced(sticky.get("content")) or None,
         embeds=embeds or None,
         view=make_view(sticky.get("buttons", [])),
         allowed_mentions=make_allowed_mentions(channel.guild, sticky),
@@ -110,8 +122,9 @@ async def delete_old_sticky(channel, message_id):
     if channel is None or not message_id:
         return
     try:
-        old = await channel.fetch_message(int(message_id))
-        await old.delete()
+        # Chim already knows its own post ID. Deleting by ID avoids a
+        # history lookup (and its permission requirement) on every refresh.
+        await channel.get_partial_message(int(message_id)).delete()
     except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
         pass
 
@@ -122,6 +135,15 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
     def __init__(self, bot):
         self.bot = bot
         super().__init__()
+
+    async def replace_sticky(self, channel, sticky):
+        key = str(channel.id)
+        async with self.bot.sticky_lock(channel.id):
+            previous = load_sticky_data().get(key, {})
+            sent = await post_sticky(channel, sticky, self.bot.db)
+            sticky["messageId"] = str(sent.id)
+            save_sticky_data({**load_sticky_data(), key: sticky})
+            await delete_old_sticky(channel, previous.get("messageId"))
 
     @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.command(name="set", description="Set a text sticky message in this channel")
@@ -170,21 +192,16 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
                     ),
                 })
 
-        data = load_sticky_data()
-        key = str(channel.id)
-        previous = data.get(key, {})
         sticky = {
             "content": message,
+            "saved_card": "{embed" in message.lower(),
             "embeds": [],
             "buttons": buttons,
             "allowed_role_ids": role_ids_in(message),
         }
-        sent = await post_sticky(channel, sticky)
-        sticky["messageId"] = str(sent.id)
-        save_sticky_data({**load_sticky_data(), key: sticky})
-        await delete_old_sticky(channel, previous.get("messageId"))
-
-        await interaction.response.send_message(
+        await interaction.response.defer(ephemeral=True)
+        await self.replace_sticky(channel, sticky)
+        await interaction.followup.send(
             "Sticky message set for this channel.", ephemeral=True
         )
 
@@ -231,7 +248,7 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
         missing_content_pings = sorted(embed_role_ids - set(role_ids_in(content)))
         if missing_content_pings:
             pings = " ".join(f"<@&{role_id}>" for role_id in missing_content_pings)
-            content = f"{pings} {content}".strip()
+            content = f"{pings} {content}" if content else pings
 
         sticky = {
             "content": content,
@@ -242,19 +259,13 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
 
         await interaction.response.defer(ephemeral=True)
         try:
-            sent = await post_sticky(channel, sticky)
+            await self.replace_sticky(channel, sticky)
         except discord.HTTPException:
             return await interaction.followup.send(
                 "I couldn't repost that message. Check that I can send embeds and links here.",
                 ephemeral=True,
             )
 
-        data = load_sticky_data()
-        key = str(channel.id)
-        previous = data.get(key, {})
-        sticky["messageId"] = str(sent.id)
-        save_sticky_data({**load_sticky_data(), key: sticky})
-        await delete_old_sticky(channel, previous.get("messageId"))
         await interaction.followup.send(
             "✅ That message is now the sticky for this channel.", ephemeral=True
         )
@@ -284,36 +295,23 @@ class Sticky(commands.GroupCog, name="sticky", description="Manage sticky messag
     @app_commands.command(name="remove", description="Remove this channel's sticky message")
     async def remove(self, interaction: discord.Interaction):
         channel = interaction.channel
-        data = load_sticky_data()
-        current = data.get(str(channel.id))
+        await interaction.response.defer(ephemeral=True)
+        async with self.bot.sticky_lock(channel.id):
+            data = load_sticky_data()
+            current = data.pop(str(channel.id), None)
+            if current:
+                save_sticky_data(data)
+                await delete_old_sticky(channel, current.get("messageId"))
         if not current:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "There is no sticky message set in this channel.",
                 ephemeral=True,
             )
 
-        await delete_old_sticky(channel, current.get("messageId"))
-        data = load_sticky_data()
-        data.pop(str(channel.id), None)
-        save_sticky_data(data)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Sticky message removed from this channel.",
             ephemeral=True,
         )
-
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        # Bot-generated embeds also count as channel activity. Ignore our own sticky
-        # reposts so refreshing cannot loop.
-        if not message.author.bot:
-            return
-        if self.bot.user and message.author.id == self.bot.user.id:
-            return
-        schedule = getattr(self.bot, "schedule_sticky_refresh", None)
-        if schedule:
-            schedule(message.channel)
-
 
 async def setup(bot):
     await bot.add_cog(Sticky(bot))
