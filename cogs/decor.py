@@ -5,16 +5,19 @@ import logging
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import aiohttp
 import discord
 from discord import ui
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 log = logging.getLogger(__name__)
 API = "https://itemshop.gg/api/v1/shop/discord"
 SOURCE = "https://itemshop.gg/discord"
+SNAPSHOT = Path(__file__).with_name("decor_catalog.json")
+REFRESH_SECONDS = 120
 NO_PINGS = discord.AllowedMentions.none()
 
 
@@ -257,48 +260,104 @@ class Catalog:
         self.current = None
         self.etag = None
         self.offline = False
+        self.auto_sync = False
+        self.archive = {}
+        self.first_seen = {}
+        self.snapshot = None
+
+    async def bundled(self):
+        if self.snapshot is None:
+            try:
+                raw = await asyncio.to_thread(SNAPSHOT.read_text, encoding="utf-8")
+                self.snapshot = parse_catalog(json.loads(raw))
+            except (OSError, KeyError, TypeError, AttributeError, ValueError):
+                log.exception("Cannot load bundled decoration catalog")
+                self.snapshot = ([EXAMPLE], None, True)
+        return self.snapshot
+
+    async def lookup(self, query):
+        items, source, stale = await self.get()
+        if query.casefold() == "latest":
+            # First observed by Chim, with SKU order as a tie-breaker within a batch.
+            newest = sorted(items, key=lambda i: (self.first_seen.get(i.sku, 0), int(i.sku)), reverse=True)
+            return newest, source, stale
+        results = search(items, query)
+        if not results:
+            previous = self.archive.copy()
+            for item in (await self.bundled())[0]:
+                previous.setdefault(item.sku, item)
+            for item in items:
+                previous.pop(item.sku, None)
+            results = search(previous.values(), query)
+            if results:
+                return results, SOURCE, True
+        return results, source, stale
 
     async def refresh(self):
         headers = {"User-Agent": "Chim-Amaya/1.0 (Discord decoration search)"}
         if self.etag:
             headers["If-None-Match"] = self.etag
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as client:
+        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=20)) as client:
             async with client.get(API, headers=headers, allow_redirects=False) as response:
                 if response.status == 304 and self.current is not None:
                     await self.db.execute("UPDATE decor_catalog SET fetched=? WHERE id=1", (int(time.time()),))
                     return
                 if response.status == 429:
-                    self.next_fetch = time.time() + max(120, int(response.headers.get("Retry-After", "120")))
+                    self.next_fetch = time.time() + max(REFRESH_SECONDS, int(response.headers.get("Retry-After", "120")))
                 response.raise_for_status()
                 payload = await response.json()
                 parsed = parse_catalog(payload)
                 etag = response.headers.get("ETag")
+                now = int(time.time())
+                previous = self.current or await self.bundled()
+                archive = self.archive.copy()
+                if previous is not self.snapshot:
+                    archive.update((i.sku, i) for i in previous[0])
+                seen = self.first_seen.copy()
+                for item in previous[0]:
+                    seen.setdefault(item.sku, 0)
+                for item in parsed[0]:
+                    archive.pop(item.sku, None)
+                    seen.setdefault(item.sku, now)
+                # Save the live feed and its history atomically, without replacing
+                # the feed's listings with products that have rotated out.
+                payload["_archive"] = [asdict(item) for item in archive.values()]
+                payload["_first_seen"] = seen
                 await self.db.execute("INSERT OR REPLACE INTO decor_catalog VALUES (1,?,?,?)",
-                                      (etag, int(time.time()), json.dumps(payload, separators=(",", ":"))))
+                                      (etag, now, json.dumps(payload, separators=(",", ":"))))
+                self.archive, self.first_seen = archive, seen
                 self.current, self.etag = parsed, etag
 
-    async def get(self):
+    async def get(self, *, background=False):
+        if self.lock.locked() or (self.current and self.auto_sync and not background):
+            items, source, stale = self.current or await self.bundled()
+            return items, source, stale or self.offline
         async with self.lock:
             if self.current is None and not self.next_fetch:
                 row = await self.db.fetchone("SELECT * FROM decor_catalog WHERE id=1")
                 if row:
                     try:
-                        self.current = parse_catalog(json.loads(row["payload"]))
+                        cached = json.loads(row["payload"])
+                        parsed = parse_catalog(cached)
+                        self.archive = {i["sku"]: Item(**i) for i in cached.get("_archive", [])}
+                        self.first_seen = cached.get("_first_seen", {})
+                        self.current = parsed
                     except (KeyError, TypeError, AttributeError, ValueError):
                         log.warning("Ignoring invalid cached decoration data")
                     else:
-                        self.next_fetch = row["fetched"] + 120
+                        self.next_fetch = row["fetched"] + REFRESH_SECONDS
                         self.etag = row["etag"]
             if time.time() >= self.next_fetch:
-                self.next_fetch = time.time() + 120
+                self.next_fetch = time.time() + REFRESH_SECONDS
                 try:
                     await self.refresh()
                     self.offline = False
-                except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, AttributeError, ValueError):
-                    log.warning("Discord shop feed unavailable. Using local results.", exc_info=True)
+                except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, AttributeError, ValueError) as exc:
+                    log.warning("Shop refresh failed (%s). Keeping saved results.", exc or type(exc).__name__)
                     self.offline = True
             if self.current is None:
-                return [EXAMPLE], None, True
+                self.current = await self.bundled()
+                self.offline = True
             items, source, stale = self.current
             return items, source, stale or self.offline
 
@@ -443,7 +502,7 @@ class Results(ui.LayoutView):
         else:
             lines.append("\nChoose your Discord price below for a private Amaya quote.")
         if self.stale:
-            lines.append("-# Live shop unavailable. Check availability in Discord.")
+            lines.append("-# Saved listing. Check availability in Discord.")
         card = ui.Container(ui.Section(ui.TextDisplay("\n".join(lines)), accessory=ui.Thumbnail(item.image)))
         controls = ui.ActionRow(ui.Button(label="View in Shop", url=item.url))
         if len(self.items) > 1:
@@ -474,6 +533,24 @@ class Decor(commands.Cog):
         self.catalog = Catalog(bot.db)
 
     @commands.Cog.listener()
+    async def on_ready(self):
+        if not self.sync_catalog.is_running():
+            self.catalog.auto_sync = True
+            self.sync_catalog.start()
+
+    def cog_unload(self):
+        self.catalog.auto_sync = False
+        self.sync_catalog.cancel()
+
+    @tasks.loop(seconds=30)
+    async def sync_catalog(self):
+        # get() enforces the two-minute fetch interval and server retry delays.
+        try:
+            await self.catalog.get(background=True)
+        except Exception:
+            log.exception("Decoration sync failed, will retry")
+
+    @commands.Cog.listener()
     async def on_message(self, message):
         if not message.guild or message.author.bot or message.webhook_id:
             return
@@ -488,13 +565,13 @@ class Decor(commands.Cog):
             sent = await message.reply("Try `.search Chococat Bundle` or choose a Discord PHP price below.",
                                        view=view, **options)
         else:
-            items, source, stale = await self.catalog.get()
-            results = search(items, query)
+            results, source, stale = await self.catalog.lookup(query)
             if results:
                 view = Results(self, message.guild.id, message.author.id, results, source, stale)
                 sent = await message.reply(view=await view.render(), **options)
             else:
-                note = ("The shop catalog didn't load. Try again in a couple of minutes." if stale else
+                note = ("No match in the saved catalog. Try a shorter name." if stale and source else
+                        "The shop catalog didn't load. Try again in a couple of minutes." if stale else
                         "No match in the current shop. Try a shorter name.")
                 sent = await message.reply(note + " Use `.search prices` for a PHP quote.", **options)
         self.bot.schedule_sticky_refresh(message.channel, after_id=sent.id)

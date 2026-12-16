@@ -62,12 +62,24 @@ async def check_decor(bot):
     cog = bot.get_cog("Decor")
     offline = Catalog(bot.db)
     with patch.object(offline,"refresh",AsyncMock(side_effect=asyncio.TimeoutError)), patch("cogs.decor.log.warning"):
-        assert await offline.get() == ([EXAMPLE],None,True)
+        saved, attribution, unavailable = await offline.get()
+        assert unavailable and attribution == source
+        assert search(saved, "angry")[0].sku == angry["id"]
+        assert search(saved, "hello kitty snowfall")
+        assert search(saved, "woodsprites bundle")[0].piece_count == 3
+        assert not await bot.db.fetchone("SELECT 1 FROM decor_catalog")
     reply = AsyncMock()
     msg = NS(guild=NS(id=708),author=NS(bot=False,id=703),webhook_id=None,
              content=".searched x", channel=object(),reply=reply)
     await cog.on_message(msg)
     reply.assert_not_awaited()
+    msg.content=".search angry"
+    with patch.object(cog, "catalog", offline):
+        await cog.on_message(msg)
+        result = reply.await_args.kwargs["view"]
+        rendered = str(result.to_components())
+        assert result.items[0].sku == angry["id"] and len(result.items) > 1
+        assert "Check availability in Discord" in rendered and "₱110" in rendered
     msg.content=".search prices"
     await cog.on_message(msg)
     assert isinstance(reply.await_args.kwargs["view"].children[0],PricePicker)
@@ -166,4 +178,24 @@ async def check_decor(bot):
     rendered=str(reply.await_args.kwargs["view"].to_components())
     assert "**Original DC price**  ₱700 with NB  ·  ₱900 without NB" in rendered
     assert all(p in rendered for p in ("4 items","₱700","₱900","₱560","₱380","₱660"))
+    # A background rotation adds a product, removes one, and updates a duplicate.
+    fresh = dict(other, id="1000000000000001", name="Brand New Sparkle")
+    rotated = dict(data=dict(game="discord", sections=[
+        dict(title="December", items=[dict(other,name="Updated Chococat"),fresh,fresh])]))
+    response.json.return_value = rotated
+    response.headers = {"ETag":"rotation"}
+    cog.catalog.next_fetch = 0
+    with patch("cogs.decor.aiohttp.ClientSession", client), patch("cogs.decor.time.time",return_value=time.time()+3):
+        await cog.sync_catalog()
+        await cog.sync_catalog()
+    assert client.call_count == 3
+    restored = Catalog(bot.db)
+    newest, _, stale = await restored.lookup("latest")
+    assert not stale and [i.sku for i in newest] == [fresh["id"],other["id"]]
+    assert newest[1].name == "Updated Chococat"
+    older, _, stale = await restored.lookup("angry bundle")
+    assert stale and older[0].sku == "1234567890123456788"
+    msg.content = ".search latest"
+    await cog.on_message(msg)
+    assert reply.await_args.kwargs["view"].items[0].name == "Brand New Sparkle"
     print("Decor catalog, search, paging, PHP tiers, permissions and cache passed")
