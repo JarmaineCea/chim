@@ -11,3 +11,7 @@ venv/
 stickyMessages.json*
 .env.local
 *.db-*
+
+amaya-backups/
+*.pem
+*.key

@@ -115,7 +115,10 @@ class Bot(commands.Bot):
             log.info("Loaded %s", cog)
 
         self.add_view(MonitorFormView())
-        if os.getenv("PORT") and os.getenv("ENABLE_HEALTH") == "1":
+        if os.getenv("ENABLE_LEDGER") == "1":
+            from dashboard.hosted import start_dashboard
+            self._web_runner = await start_dashboard(DB_PATH)
+        elif os.getenv("PORT") and os.getenv("ENABLE_HEALTH") == "1":
             from keepalive import start_keepalive
             self._web_runner = await start_keepalive()
         if DEV_GUILD_ID:

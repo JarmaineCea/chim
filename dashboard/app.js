@@ -29,6 +29,7 @@ if(location.hash){sessionStorage.setItem('amaya-access',token);history.replaceSt
 let state,page='Overview',offset=0,filtered=[],period=[],bounds=[],busy=false,timer
 async function api(data,guild){
  const response=await fetch('/api',{method:data?'POST':'GET',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json','X-Shop':guild||''},body:data?JSON.stringify(data):undefined})
+ if(response.status===401){location.replace('/');throw Error('Sign in again.')}
  const result=await response.json()
  if(!response.ok)throw Error(result.error||'Could not connect.')
  return result
