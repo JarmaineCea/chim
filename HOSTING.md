@@ -18,7 +18,7 @@ Set ENABLE_LEDGER=1, LEDGER_PASSWORD to a new random password of at least 16 cha
 
 Start the bot and open LEDGER_ORIGIN. Sign in and select your server. Check a test order before relying on totals. Pending orders do not count as sales. Enter costs for accurate profit. Sign out from the footer. Sessions expire after eight hours or a restart. Eight failed attempts block login for one minute across the dashboard.
 
-Hosted mode replaces the optional health listener. Invalid setup can stop startup. Set ENABLE_LEDGER=0 and restart to run the bot alone. The Windows receipt scanner still requires Windows.
+Hosted mode replaces the optional health listener. Invalid setup can stop startup. Set ENABLE_LEDGER=0 and restart to run the bot alone. On Linux, reinstall requirements.txt after updating Chim to install the local OCR engine and English language data. The receipt worker needs permission to run a Python subprocess. Test a sample screenshot in an open ticket after restarting.
 
 ## Backups and recovery
 

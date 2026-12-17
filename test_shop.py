@@ -475,8 +475,10 @@ async def test():
         assert "USD 18.50" in receipt_embed(examples[1][1], False).fields[0].value
         assert parse_receipt("PayPal\nAvailable balance $18.00") is None
         assert parse_receipt("Maya\nSend money\nPHP 350.00") is None
+        from test_receipts import check_receipt_formats
+        check_receipt_formats()
         tracker = b.get_cog("Receipts")
-        from cogs.receipts import Scan, DOWNLOADED, UNCERTAIN
+        from cogs.receipts import Scan, DOWNLOADED, UNCERTAIN, REVIEW
         def line(text, y):
             return dict(text=text, y=y, x=.08)
         export = Scan([line(sample, .28), line("13:45", .4)], 2.1)
@@ -497,7 +499,7 @@ async def test():
             assert msg.reply.await_args.args[0] == DOWNLOADED
             photo.filename = "image.png"
             await tracker.on_message(msg)
-            assert msg.reply.await_args.args[0] == UNCERTAIN
+            assert msg.reply.await_args.args[0] == DOWNLOADED
             msg.reply.reset_mock()
             ocr.return_value = Scan([line("unrelated photo", .1)], 2)
             await tracker.on_message(msg)
@@ -520,6 +522,30 @@ async def test():
             assert msg.reply.await_args.kwargs["embed"].fields[-1].name == "Possible duplicate"
             msg.guild.id = 23
             assert not await tracker.record(msg, NS(id=403), parse_receipt(sample))
+        msg.guild.id = 22
+        photo.id = 405
+        photo.content_type = None
+        with patch("cogs.receipts.sys.platform", "linux"), patch("cogs.receipts.read_image") as ocr:
+            ocr.return_value = Scan([line("Sent via GCash",.19), line("Total Amount Sent",.35),
+                                     line("Ref No. unclear",.44)], 2.56)
+            await tracker.on_message(msg)
+            assert msg.reply.await_args.args[0] == DOWNLOADED
+            assert not await b.db.fetchone("SELECT 1 FROM receipts WHERE attachment_id=405")
+            ocr.return_value = Scan([dict(text="11:25",x=.73,y=.018),
+                                     line("MariBank",.12), line("Transaction Details",.22),
+                                     line("InstaPay",.31)], 2.12)
+            await tracker.on_message(msg)
+            assert msg.reply.await_args.args[0] == REVIEW
+            assert not await b.db.fetchone("SELECT 1 FROM receipts WHERE attachment_id=405")
+            ocr.return_value = Scan([dict(text="11:25",x=.73,y=.018),
+                                     line("Mar1Bank",.12), line("Transfer to",.22),
+                                     line("PHP 165.00",.31), line("Dec 17, 2026",.44)], 2.12)
+            await tracker.on_message(msg)
+            assert "165.00" in msg.reply.await_args.kwargs["embed"].fields[0].value
+            assert (await b.db.fetchone("SELECT cents FROM receipts WHERE attachment_id=405"))["cents"] == 16500
+            ocr.side_effect = OSError()
+            await tracker.on_message(msg)
+            assert "couldn't scan" in msg.reply.await_args.args[0]
         print("Screenshot checks, receipt parsing, ticket scope, display and duplicate checks passed")
         owner = NS(id=31, display_name="kaze", send=AsyncMock())
         moderator = NS(id=32, display_name="kons")

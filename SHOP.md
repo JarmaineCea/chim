@@ -79,9 +79,9 @@ Append only the settings you need from shop.env.example to your local .env. Use 
 
 ## Payment receipts
 
-Chim looks for English transfer details on GCash, Maya, PayPal, MariBank and other bank or wallet screenshots. It can also recognize unfamiliar providers from payment labels, dates, amounts and references. Layouts vary and some receipts may be missed. Use clear images with a currency symbol or code and a decimal point for fractional amounts.
+Chim reads bank transfers, e-wallet payments, QR payments, card receipts and remittances. It checks transaction details even when the issuer is unfamiliar. It recognizes English and some Filipino labels, decimal points and decimal commas. Clearly marked pending, failed, declined or reversed transfers are excluded from receipt records. Staff should verify every transaction. Layouts, languages and OCR accuracy vary.
 
-On Windows, Chim scans new PNG, JPEG and WebP attachments up to 8 MiB in open Chim tickets using local Windows OCR. Windows PowerShell 5.1 and an installed English OCR language are recommended. No cloud OCR key is needed. Chim ignores unrecognized images. Ask for an original clear screenshot if a receipt is missed or a field is unclear.
+Chim scans new PNG, JPEG and WebP attachments up to 12 MiB and 16 megapixels in open Chim tickets. Windows uses PowerShell 5.1 and Windows OCR. Other hosts use the local Tesseract worker and English data installed from requirements.txt. No receipt is sent to a cloud OCR provider. Unrelated images are ignored. Recognizable but unreadable receipts and scanner failures prompt staff review. HEIC and HEIF uploads prompt a PNG or JPG request.
 
 Ask customers to capture the transaction directly in the payment app with the status bar visible and private notifications hidden. Chim estimates whether a recognized receipt is a screenshot using the position of the clock, screen shape, app controls and filename. It requests another screenshot for likely downloads, receipt-named PDFs and uncertain images before logging anything. One prompt is sent per message. A filename alone cannot qualify an image. Cropped or compressed screenshots may be rejected, and a screenshot of a saved file may pass. Staff should review unclear cases.
 

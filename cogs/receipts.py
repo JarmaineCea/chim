@@ -1,4 +1,4 @@
-"""Local Windows OCR for payment screenshots posted in open Chim tickets."""
+"""Local OCR for payment screenshots posted in open Chim tickets."""
 import asyncio
 import hashlib
 import json
@@ -6,6 +6,7 @@ import logging
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -14,36 +15,59 @@ import discord
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
-MAX_BYTES = 8 * 1024 * 1024
+MAX_BYTES = 12 * 1024 * 1024
 SCRIPT = Path(__file__).resolve().parents[1] / "utils" / "receipt_ocr.ps1"
 MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
 DATE = re.compile(
     rf"\b(?:{MONTH}\s+\d{{1,2}}(?:,?\s+20\d\d)?|\d{{1,2}}[ -]{MONTH}[ ,\-]+20\d\d|"
-    r"20\d\d[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/](?:20)?\d\d)"
+    r"20\d\d[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:20)?\d\d)"
     r"(?:[,\s]+(?:at\s+)?(?:[01]?\d|2[0-3])\s*:\s*[0-5]\d(?::\d\d)?(?:\s*[ap]m)?)?\b", re.I,
 )
 REF = re.compile(
-    r"\b(?:ref(?:erence)?\b\.?\s*(?:n[o0]\.?|number|code|id|#)?|"
-    r"(?:transaction|transfer|confirmation|trace|receipt|payment|tracking|txn|trx|invoice)"
-    r"\s*(?:id|number|n[o0]\.?|code|#))\s*[:#-]?\s*", re.I,
+    r"\b(?:ref(?:erence)?(?=\b|no\.?|n0|number|id|code)\.?\s*(?:n[o0]\.?|number|code|id|#)?|"
+    r"(?:transaction|transfer|confirmation|trace|receipt|payment|tracking|txn|trx|invoice|"
+    r"authorization|approval|retrieval reference|end[- ]to[- ]end|remittance|control|operation|voucher)"
+    r"\s*(?:id|number|n[o0]\.?|code|#)|(?:utr|rrn|mtcn|arn|stan)\b(?:\s*(?:no\.?|number|id))?|"
+    r"numero ng sanggunian)\s*[:#-]?\s*", re.I,
 )
 PROVIDER = re.compile(
     r"\b(?:gcash|express send|(?:pay)?maya|paypal|mari\s?bank|sea\s?bank|bpi|bdo|"
-    r"unionbank|metrobank|landbank|rcbc|pnb|cimb|gotyme|security bank|"
-    r"instapay|pesonet|wise|bank)\b", re.I,
+    r"union\s*bank|metro\s*bank|land\s*bank|rcbc|pnb|cimb|go\s*tyme|security bank|"
+    r"insta\s*pay|peso\s*net|wise|bank|bpi vybe|chinabank|eastwest|psbank|aub|"
+    r"tonik|ownbank|uno\s*bank|diskartech|ban[kc]o|pala?wanpay|coins\.ph|grabpay|"
+    r"shopeepay|lazada wallet|bayad|dragonpay|cebuana|mlhuillier|western union|"
+    r"remitly|worldremit|xoom|revolut|venmo|cash app|zelle|apple pay|google pay|"
+    r"stripe|payoneer|alipay|wechat pay|paytm|phonepe|upi|qr\s*ph)\b", re.I,
 )
 TRANSFER = re.compile(
     r"\b(?:you(?:'ve| have)? sent|sent to|money sent|paid to|successfully (?:sent|transferred|paid)|"
     r"(?:transfer|transaction|payment|deposit|remittance)(?: was| is)? "
     r"(?:successful|completed|confirmed|sent|receipt|details|confirmation)|"
-    r"(?:funds?|bank|money) transfer|amount (?:sent|paid|transferred)|payment received)\b", re.I,
+    r"(?:funds?|bank|money) transfer|amount (?:sent|paid|transferred)|payment received|"
+    r"transfer (?:success|complete)|sent successfully|transferred to|sent via g\s*cash|"
+    r"successful (?:transfer|transaction|payment|deposit)|money sent successfully|"
+    r"you paid|paid successfully|received from|sent money to|you transferred|"
+    r"cash (?:deposit|in)|(?:card|qr|bill|merchant|online) payment|"
+    r"payment made|money received|received payment|payment processed|"
+    r"deposited to|credited to|remittance sent|transfer confirmation|"
+    r"matagumpay na (?:naipadala|nabayaran|nai-transfer)|nagpadala ka|ipinadala kay)\b", re.I,
 )
+PARTIES = re.compile(r"\b(?:recipient|beneficiary|payee|merchant|sender|sent by|sent from|"
+                     r"transfer to|destination account|receiver|pinadalhan|tatanggap)\b", re.I)
+COMPLETE = re.compile(r"\b(?:successful(?:ly)?|completed|confirmed|approved|naipadala|nabayaran)\b"
+                      r"|^(?:status\s*[:\-]?\s*)?(?:success|paid|sent|done|posted|settled)[.! ]*$", re.I | re.M)
+INCOMPLETE = re.compile(
+    r"\b(?:failed|unsuccessful|pending|cancelled|canceled|declined|rejected|reversed|refunded|"
+    r"scheduled|processing(?!\s+(?:fee|charge|time))|in progress|not (?:paid|sent|completed|successful)|awaiting payment|"
+    r"payment request|request for payment|amount due|payment due|review (?:your )?(?:payment|transfer)|"
+    r"confirm (?:your )?(?:transfer|payment)|enter (?:your )?(?:otp|pin)|hindi matagumpay)\b", re.I)
 LABEL = re.compile(
     r"(?<!fee )\b(?:total amount sent|amount (?:sent|paid|transferred)|"
     r"(?:transfer|transaction|payment|sent|remittance) amount|you(?:'ve| have)? sent|"
-    r"you paid|amount|total paid|total)\b\s*[:=-]?\s*", re.I,
+    r"you paid|amount received|amount debited|principal amount|received amount|"
+    r"amount|total paid|total|halaga|halagang ipinadala|binayaran)\b\s*[:=-]?\s*", re.I,
 )
-UNIT = r"(?:PHP|USD|EUR|GBP|AUD|CAD|SGD|HKD|NZD|JPY|INR|MYR|AED|SAR|THB|IDR|KRW|CNY|US\$|[$\u20b1\u20ac\u00a3\u00a5]|P(?![a-z]))"
+UNIT = r"(?:PHP|USD|EUR|GBP|AUD|CAD|SGD|HKD|NZD|JPY|INR|MYR|AED|SAR|THB|IDR|KRW|CNY|CHF|TWD|VND|BRL|MXN|QAR|ZAR|PKR|BDT|US\$|[$\u20b1\u20ac\u00a3\u00a5\u20b9\u0e3f\u20a9]|P(?![a-z]))"
 MONEY = re.compile(
     rf"(?<![\w.,])(?:(?P<prefix>{UNIT})\s*)?(?P<whole>\d{{1,3}}(?:,\d{{3}})+|\d{{1,10}})"
     rf"(?:[ ]*\.[ ]*(?P<fraction>\d{{2}}))?(?![\d.,:/-])(?:[ ]*(?P<suffix>{UNIT})\b)?(?!\w)", re.I,
@@ -61,9 +85,9 @@ class Receipt:
 def extract_reference(text):
     for label in REF.finditer(text):
         tail = text[label.end():].split("\n", 1)[0]
-        match = re.match(r"(?:\d+(?: +\d+)+|[a-z0-9]+(?:-[a-z0-9]+)*)(?![\w.,:/-])", tail, re.I)
+        match = re.match(r"(?:\d+(?: +\d+)+|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\w.,:/-])", tail, re.I)
         if match:
-            code = re.sub(r"[ -]", "", match[0]).upper()
+            code = re.sub(r"[ _/-]", "", match[0]).upper()
             if 6 <= len(code) <= 40 and re.search(r"\d", code) and not DATE.fullmatch(match[0]):
                 return code
     return None
@@ -71,10 +95,14 @@ def extract_reference(text):
 
 def extract_amount(text):
     candidates = []
+    # Convert decimal commas only where there are exactly two fractional digits.
+    text = re.sub(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+|\d{1,10}),(\d{2})(?![\d.,])",
+                  lambda m: m[1].replace(".", "") + "." + m[2], text)
+    text = re.sub(r"(?<=\d) (?=\d{3}\.\d{2}\b)", "", text)
     for match in MONEY.finditer(text):
         before = text[max(0, match.start()-65):match.start()]
         label = next((m for m in LABEL.finditer(before) if m.end() == len(before)), None)
-        if re.search(r"\b(?:fee|balance|reward[s]?|discount|cashback|charge[s]?|tax|rate|tip)"
+        if re.search(r"\b(?:fees?|balance|reward[s]?|discount|cashback|charge[s]?|tax|rate|tip|limit|points)"
                      r"(?: amount)?\s*[:=-]?\s*$", before, re.I):
             continue
         unit = (match["suffix"] or match["prefix"] or "").upper()
@@ -83,7 +111,7 @@ def extract_amount(text):
         if not unit and not label and re.search(r"\b(?:USD|EUR|GBP|JPY|PayPal)\b", text, re.I):
             continue
         currency = {"P": "PHP", "\u20b1": "PHP", "\u20ac": "EUR", "\u00a3": "GBP",
-                    "US$": "USD"}.get(unit, unit)
+                    "US$": "USD", "\u20b9": "INR", "\u0e3f": "THB", "\u20a9": "KRW"}.get(unit, unit)
         if not currency:
             currency = "PHP" if re.search(r"\b(?:gcash|express send|maya|paymaya)\b", text, re.I) else ""
         cents = int(match["whole"].replace(",", "")) * 100 + int(match["fraction"] or 0)
@@ -101,24 +129,39 @@ def extract_amount(text):
     return None, "PHP" if re.search(r"\bgcash\b", text, re.I) else ""
 
 
-def parse_receipt(text: str) -> Receipt | None:
-    text = re.sub(r"[ \t]+", " ", text.replace("\r", "").replace("\u2019", "'"))
+def normalize_receipt(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).replace("\r", "\n").replace("\u2019", "'")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\bmar[i1l]\s*bank\b", "MariBank", text, flags=re.I)
+    text = re.sub(r"\bg\s+cash\b", "GCash", text, flags=re.I)
+    text = re.sub(r"\bP\s+H\s+P\b", "PHP", text, flags=re.I)
     # Windows OCR can read the clock separator as a dash.
-    text = re.sub(r"\b(\d{1,2})-(\d{2})(?=\s*[ap]m\b)", r"\1:\2", text, flags=re.I)
+    return re.sub(r"\b(\d{1,2})[-.](\d{2})(?=\s*[ap]m\b)", r"\1:\2", text, flags=re.I)
+
+
+def parse_receipt(text: str) -> Receipt | None:
+    text = normalize_receipt(text)
+    if INCOMPLETE.search(text):
+        return None
     provider = PROVIDER.search(text)
     transfer = TRANSFER.search(text)
     ref = REF.search(text)
-    if not (transfer or ref):
-        return None
     date = DATE.search(text)
+    party = PARTIES.search(text)
+    complete = COMPLETE.search(text)
+    if not (transfer or ref or party or complete):
+        return None
     reference = extract_reference(text)
     cents, currency = extract_amount(text)
-    # Unknown issuers can qualify through transaction details alone.
-    recognized = provider and (ref or (transfer and cents is not None))
-    details = cents is not None and (
-        (transfer and (date or ref)) or (reference and (date or LABEL.search(text)))
+    # A bank logo is optional. Require corroborating payment details for generic screens.
+    evidence = (
+        (transfer and (provider or date or ref or party or complete))
+        or (reference and (date or LABEL.search(text) or party or complete))
+        or (party and (date or complete))
+        or (complete and (provider or (date and LABEL.search(text))))
     )
-    if not (recognized or details):
+    if not ((cents is not None and evidence) or (provider and ref)
+            or (reference and date and (transfer or complete))):
         return None
     return Receipt(cents, " ".join(date[0].split()) if date else None, reference, currency)
 
@@ -128,7 +171,12 @@ DOWNLOAD_NAME = re.compile(
     r"gcash|paymaya|maribank|paypal|(?:^|[_ -])maya(?:[_. -]|$)", re.I)
 SCREEN_NAME = re.compile(r"screen[ _-]?(?:shot|capture)|snipping[ _-]?tool", re.I)
 CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])\s*[:.]\s*[0-5]\d(?:\s*[ap]m)?(?:\s|$)", re.I)
-ACTION = re.compile(r"\b(download|share|save|done|close|finish|back to home|send another|view details)\b", re.I)
+COMPACT_CLOCK = re.compile(r"(?:[01]?\d|2[0-3])\s*[0-5]\d(?:\s*[ap]m)?", re.I)
+ACTION = re.compile(r"\b(download|share|save|done|close|finish|back to home|send another|view details|"
+                    r"make another transfer|transfer again|add to favorites|return to home)\b", re.I)
+GCASH_CARD = re.compile(r"\b(?:total\s*amount\s*sent|sent\s*via\s*g\s*cash|express\s*send)\b", re.I)
+REVIEW = "I couldn't read this receipt clearly. Please ask staff to check it."
+CHECK_STATUS = "Please check the payment status and send a completed transaction screenshot."
 RESEND = "Please send a full-screen screenshot from your payment app."
 DOWNLOADED = "This receipt looks downloaded. " + RESEND
 UNCERTAIN = RESEND
@@ -143,35 +191,58 @@ class Scan:
     def text(self):
         return "\n".join(line["text"] for line in self.lines)
 
+    def looks_like_receipt(self, filename):
+        # Retain recognizable payment cards even when OCR missed the amount or ID.
+        text = normalize_receipt(self.text)
+        payment = TRANSFER.search(text) or PARTIES.search(text) or REF.search(text)
+        issuer = PROVIDER.search(text) or PROVIDER.search(filename.replace("_", " "))
+        return bool(GCASH_CARD.search(text)
+                    or (payment and (issuer or DATE.search(text) or LABEL.search(text) or COMPLETE.search(text)))
+                    or (INCOMPLETE.search(text) and re.search(r"\b(?:payment|transfer|transaction)\b", text, re.I)
+                        and (issuer or REF.search(text) or LABEL.search(text))))
+
     def resend_reason(self, filename):
         """Screen cues are estimates only. Never authenticate a payment from them."""
         named_screen = SCREEN_NAME.search(filename)
         exported = DOWNLOAD_NAME.search(filename) and not named_screen
         clock = False
+        status = False
         controls = set()
+        phone = 1.55 <= self.ratio <= 2.6
         for line in self.lines:
             text = line["text"].strip()
-            if (line["y"] < 0.06 and line["x"] < 0.55 and CLOCK.match(text)
+            # OCR can drop the colon. Only accept isolated clock-shaped digits
+            # in a phone's upper corner, never in an explicitly exported file.
+            if (phone and not exported and line["y"] < .035
+                    and (line["x"] < .22 or line["x"] > .68) and COMPACT_CLOCK.fullmatch(text)):
+                clock = True
+            if line["y"] < 0.055 and re.search(r"\b(?:[45]G|LTE)\b|\b\d{1,3}\s*%", text, re.I):
+                status = True
+            if (line["y"] < 0.075 and CLOCK.match(text)
                     and not DATE.search(text) and not re.search(r"\b(?:sent|paid|date|time)\b", text, re.I)):
                 clock = True
             if line["y"] >= 0.55 and len(text) <= 40:
                 controls.update(m.lower() for m in ACTION.findall(text))
-        phone = 1.55 <= self.ratio <= 2.6
         if (clock and (phone or named_screen or controls)) or len(controls) >= 2:
             return None
         if named_screen and controls:
             return None
-        return DOWNLOADED if exported else UNCERTAIN
+        if phone and status and (named_screen or controls) and not exported:
+            return None
+        if exported or (not named_screen and not (clock or controls or status) and GCASH_CARD.search(self.text)):
+            return DOWNLOADED
+        return UNCERTAIN
 
 
 def read_image(data: bytes) -> Scan:
     # Never interpolate user data into the command or save payment images to disk.
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         SCRIPT.read_text(encoding="utf8")],
-        input=data, capture_output=True, timeout=20, check=True,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    if sys.platform == "win32":
+        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                   SCRIPT.read_text(encoding="utf8")]
+    else:
+        command = [sys.executable, "-B", str(SCRIPT.with_suffix(".py"))]
+    result = subprocess.run(command, input=data, capture_output=True, timeout=20, check=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return Scan(**json.loads(result.stdout.decode("utf-8-sig")))
 
 
@@ -217,7 +288,7 @@ class Receipts(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message):
         if (not message.guild or message.author.bot or message.webhook_id
-                or not message.attachments or sys.platform != "win32"):
+                or not message.attachments):
             return
         if not await self.bot.db.fetchone(
             "SELECT 1 FROM tickets WHERE channel_id=? AND guild_id=? AND closed=0",
@@ -233,15 +304,39 @@ class Receipts(commands.Cog):
                     if not DOWNLOAD_NAME.search(filename):
                         continue
                     reason = DOWNLOADED
-                elif kind in {"image/png", "image/jpeg", "image/webp"} and attachment.size <= MAX_BYTES:
+                elif (kind in {"image/png", "image/jpeg", "image/webp", "image/jpg"}
+                      or (kind in {"", "application/octet-stream"} and
+                          filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp")))):
+                    if attachment.size > MAX_BYTES:
+                        if not prompted:
+                            await message.reply("Please send a screenshot under 12 MB.", mention_author=False)
+                            prompted = True
+                        continue
                     async with self.scanner:
-                        scan = await asyncio.to_thread(read_image, await attachment.read())
+                        data = await attachment.read()
+                        try:
+                            scan = await asyncio.to_thread(read_image, data)
+                        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+                            log.warning("Receipt OCR unavailable for attachment %s (%s). Check OCR dependencies.",
+                                        attachment.id, type(exc).__name__)
+                            if not prompted:
+                                await message.reply("I couldn't scan this image. Please ask staff to check it.",
+                                                    mention_author=False)
+                                prompted = True
+                            continue
                         receipt = parse_receipt(scan.text)
-                        if receipt is None:
+                        if receipt is None and not scan.looks_like_receipt(filename):
                             continue
                         reason = scan.resend_reason(filename)
+                        if not reason and receipt is None and INCOMPLETE.search(normalize_receipt(scan.text)):
+                            reason = CHECK_STATUS
+                        if not reason and (receipt is None or
+                                           (receipt.cents is None and not receipt.reference and not receipt.date)):
+                            reason = REVIEW
                         if not reason:
                             duplicate = await self.record(message, attachment, receipt)
+                elif kind in {"image/heic", "image/heif"} or filename.lower().endswith((".heic", ".heif")):
+                    reason = "Please send a full-screen screenshot as PNG or JPG."
                 else:
                     continue
                 if reason:
