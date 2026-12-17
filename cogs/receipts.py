@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
@@ -42,11 +43,11 @@ PROVIDER = re.compile(
 TRANSFER = re.compile(
     r"\b(?:you(?:'ve| have)? sent|sent to|money sent|paid to|successfully (?:sent|transferred|paid)|"
     r"(?:transfer|transaction|payment|deposit|remittance)(?: was| is)? "
-    r"(?:successful|completed|confirmed|sent|receipt|details|confirmation)|"
+    r"(?:successful|completed|confirmed|sent|receipt|details|confirmation|result)|"
     r"(?:funds?|bank|money) transfer|amount (?:sent|paid|transferred)|payment received|"
     r"transfer (?:success|complete)|sent successfully|transferred to|sent via g\s*cash|"
     r"successful (?:transfer|transaction|payment|deposit)|money sent successfully|"
-    r"you paid|paid successfully|received from|sent money to|you transferred|"
+    r"you paid|paid successfully|received from|sent money (?:to|via)|you transferred|"
     r"cash (?:deposit|in)|(?:card|qr|bill|merchant|online) payment|"
     r"payment made|money received|received payment|payment processed|"
     r"deposited to|credited to|remittance sent|transfer confirmation|"
@@ -55,14 +56,29 @@ TRANSFER = re.compile(
 PARTIES = re.compile(r"\b(?:recipient|beneficiary|payee|merchant|sender|sent by|sent from|"
                      r"transfer to|destination account|receiver|pinadalhan|tatanggap)\b", re.I)
 COMPLETE = re.compile(r"\b(?:successful(?:ly)?|completed|confirmed|approved|naipadala|nabayaran)\b"
-                      r"|^(?:status\s*[:\-]?\s*)?(?:success|paid|sent|done|posted|settled)[.! ]*$", re.I | re.M)
+                      r"|^(?:status\s*[:\-]?\s*)?(?:success|paid|sent|posted|settled)[.! ]*$", re.I | re.M)
 INCOMPLETE = re.compile(
     r"\b(?:failed|unsuccessful|pending|cancelled|canceled|declined|rejected|reversed|refunded|"
-    r"scheduled|processing(?!\s+(?:fee|charge|time))|in progress|not (?:paid|sent|completed|successful)|awaiting payment|"
-    r"payment request|request for payment|amount due|payment due|review (?:your )?(?:payment|transfer)|"
+    r"scheduled|processing(?!\s+(?:fee|charge|time))|in[\s-]*progress|not\s+(?:paid|sent|completed|successful)|awaiting payment|"
+    r"unclaimed|denied|on\s+hold|temporary\s+hold|held|returned|voided|expired|"
+    r"for\s+(?:authorization|verification|approval)|before\s+submitting|review\s+and\s+confirm|"
+    r"confirm\s+your\s+transaction|authorize\s+this\s+transaction|create\s+inquiry|"
+    r"please\s+ensure\s+all\s+information\s+is\s+correct|"
+    r"request for payment|amount due|payment due|review (?:your )?(?:payment|transfer)|"
     r"confirm (?:your )?(?:transfer|payment)|enter (?:your )?(?:otp|pin)|hindi matagumpay)\b", re.I)
+REQUEST = re.compile(r"\bpayment request\b", re.I)
+SETTLED_REQUEST = re.compile(
+    r"\b(?:payment request (?:was |is )?(?:paid|settled|completed)|"
+    r"(?:status|request status)\s*[:\-]?\s*(?:paid|settled|completed))\b", re.I)
+
+
+def needs_status_check(text):
+    return bool(INCOMPLETE.search(text) or
+                (REQUEST.search(text) and not SETTLED_REQUEST.search(text)))
+
+
 LABEL = re.compile(
-    r"(?<!fee )\b(?:total amount sent|amount (?:sent|paid|transferred)|"
+    r"(?<!fee )\b(?:total amount sent|total amount|amount (?:sent|paid|transferred)|"
     r"(?:transfer|transaction|payment|sent|remittance) amount|you(?:'ve| have)? sent|"
     r"you paid|amount received|amount debited|principal amount|received amount|"
     r"amount|total paid|total|halaga|halagang ipinadala|binayaran)\b\s*[:=-]?\s*", re.I,
@@ -83,13 +99,31 @@ class Receipt:
 
 
 def extract_reference(text):
+    candidates = []
     for label in REF.finditer(text):
-        tail = text[label.end():].split("\n", 1)[0]
+        context = text[max(0, label.start()-36):label.start()].casefold().rstrip()
+        # A beneficiary's own reference is not a bank transaction identifier.
+        if context.endswith(("beneficiary", "customer", "quotation", "policy", "merchant")):
+            continue
+        tail = text[label.end():].split("\n", 1)[0].lstrip("'‘’“\" ")
         match = re.match(r"(?:\d+(?: +\d+)+|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\w.,:/-])", tail, re.I)
         if match:
             code = re.sub(r"[ _/-]", "", match[0]).upper()
             if 6 <= len(code) <= 40 and re.search(r"\d", code) and not DATE.fullmatch(match[0]):
-                return code
+                priority = 1
+                if context.endswith(("instapay", "banking partner", "transaction")):
+                    priority = 3
+                elif re.match(r"(?:transaction|transfer|txn|trx|payment|rrn|utr|mtcn)", label[0], re.I):
+                    priority = 2
+                elif label[0].lower().startswith("invoice"):
+                    priority = 0
+                candidates.append((priority, code))
+    if candidates:
+        return max(candidates, key=lambda pair: pair[0])[1]
+    if re.search(r"\b(?:BPI|BizLink|Pay From Account)\b", text, re.I) and COMPLETE.search(text):
+        match = re.search(r"(?im)^\s*(ACA-\d{6}-\d{6}-\d{4})\s*$", text)
+        if match:
+            return match[1].replace("-", "").upper()
     return None
 
 
@@ -132,16 +166,22 @@ def extract_amount(text):
 def normalize_receipt(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).replace("\r", "\n").replace("\u2019", "'")
     text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\bmar[i1l]\s*bank\b", "MariBank", text, flags=re.I)
+    text = re.sub(r"\bmar[i1lj]\s*[b8]ank\b", "MariBank", text, flags=re.I)
+    text = re.sub(r"\b(transfer|payment|transaction)\s*(result|successfu[l1i]+|amount|fee)\b",
+                  lambda m: m[1] + " " + ("successful" if m[2].lower().startswith("success") else m[2]),
+                  text, flags=re.I)
     text = re.sub(r"\bg\s+cash\b", "GCash", text, flags=re.I)
     text = re.sub(r"\bP\s+H\s+P\b", "PHP", text, flags=re.I)
+    text = re.sub(r"\b(?:amount|total|payment|transfer|transaction|sent)\b[ \t]*\n[ \t]*"
+                  r"(?:sent|received|paid|amount|result|details|successful|via)\b",
+                  lambda m: " ".join(m[0].split()), text, flags=re.I)
     # Windows OCR can read the clock separator as a dash.
     return re.sub(r"\b(\d{1,2})[-.](\d{2})(?=\s*[ap]m\b)", r"\1:\2", text, flags=re.I)
 
 
 def parse_receipt(text: str) -> Receipt | None:
     text = normalize_receipt(text)
-    if INCOMPLETE.search(text):
+    if needs_status_check(text):
         return None
     provider = PROVIDER.search(text)
     transfer = TRANSFER.search(text)
@@ -170,7 +210,7 @@ DOWNLOAD_NAME = re.compile(
     r"receipt|transaction|transfer|payment|remittance|instapay|pesonet|download|export|"
     r"gcash|paymaya|maribank|paypal|(?:^|[_ -])maya(?:[_. -]|$)", re.I)
 SCREEN_NAME = re.compile(r"screen[ _-]?(?:shot|capture)|snipping[ _-]?tool", re.I)
-CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])\s*[:.]\s*[0-5]\d(?:\s*[ap]m)?(?:\s|$)", re.I)
+CLOCK = re.compile(r"^(?:[01]?\d|2[0-3])\s*[:.;]\s*[0-5]\d(?:\s*[ap]m)?(?:\s|$)", re.I)
 COMPACT_CLOCK = re.compile(r"(?:[01]?\d|2[0-3])\s*[0-5]\d(?:\s*[ap]m)?", re.I)
 ACTION = re.compile(r"\b(download|share|save|done|close|finish|back to home|send another|view details|"
                     r"make another transfer|transfer again|add to favorites|return to home)\b", re.I)
@@ -189,16 +229,34 @@ class Scan:
 
     @property
     def text(self):
-        return "\n".join(line["text"] for line in self.lines)
+        # Windows can return every left-column label before any of the values.
+        # Reassemble rows in visual order, allowing a small baseline offset.
+        rows = []
+        for line in sorted(self.lines, key=lambda line: line["y"]):
+            if not rows or line["y"] - rows[-1][0]["y"] > .006:
+                rows.append([])
+            rows[-1].append(line)
+        return "\n".join(" ".join(cell["text"] for cell in sorted(row, key=lambda cell: cell["x"]))
+                         for row in rows)
 
     def looks_like_receipt(self, filename):
         # Retain recognizable payment cards even when OCR missed the amount or ID.
         text = normalize_receipt(self.text)
         payment = TRANSFER.search(text) or PARTIES.search(text) or REF.search(text)
         issuer = PROVIDER.search(text) or PROVIDER.search(filename.replace("_", " "))
+        # Weak signals only trigger manual review, never a payment record.
+        money = any(m["prefix"] or m["suffix"] for m in MONEY.finditer(text)) or re.search(r"(?im)^PHP\s*\d", text)
+        layout = re.findall(r"\b(?:transfer amount|transfer fee|total amount|reference number|"
+                            r"transaction date|transfer result|payment result)\b", text, re.I)
+        if len(set(field.lower() for field in layout)) >= 2:
+            return True
+        if money and (payment or (issuer and LABEL.search(text)) or
+                      (1.55 <= self.ratio <= 2.6 and len(text) < 300 and not
+                       re.search(r"\b(?:balance|rewards?|limit|price|discount|shop)\b", text, re.I))):
+            return True
         return bool(GCASH_CARD.search(text)
                     or (payment and (issuer or DATE.search(text) or LABEL.search(text) or COMPLETE.search(text)))
-                    or (INCOMPLETE.search(text) and re.search(r"\b(?:payment|transfer|transaction)\b", text, re.I)
+                    or (needs_status_check(text) and re.search(r"\b(?:payment|transfer|transaction)\b", text, re.I)
                         and (issuer or REF.search(text) or LABEL.search(text))))
 
     def resend_reason(self, filename):
@@ -285,71 +343,109 @@ class Receipts(commands.Cog):
             (guild, digest, attachment.id),
         ))
 
+    async def cog_load(self):
+        self.check_menu = app_commands.ContextMenu(name="Check receipt", callback=self.check_receipt)
+        self.bot.tree.add_command(self.check_menu)
+        log.info("Receipt scanner active (%s)", "Windows OCR" if sys.platform == "win32" else "Tesseract")
+
+    async def cog_unload(self):
+        self.bot.tree.remove_command(self.check_menu.name, type=self.check_menu.type)
+
+    async def open_ticket(self, message):
+        return await self.bot.db.fetchone(
+            "SELECT 1 FROM tickets WHERE channel_id=? AND guild_id=? AND closed=0",
+            (message.channel.id, message.guild.id),
+        )
+
+    async def scan_one(self, attachment, *, manual=False):
+        """Return either extracted details, a short prompt, or neither for unrelated images."""
+        filename = attachment.filename
+        kind = (attachment.content_type or "").split(";")[0].lower().strip()
+        ext = Path(filename).suffix.lower()
+        if kind == "application/pdf" or ext == ".pdf":
+            return None, DOWNLOADED if manual or DOWNLOAD_NAME.search(filename) else None
+        if kind in {"image/heic", "image/heif", "image/avif"} or ext in {".heic", ".heif", ".avif"}:
+            return None, "Please send a full-screen screenshot as PNG or JPG."
+        if kind not in {"image/png", "image/jpeg", "image/webp", "image/jpg"} and ext not in {
+                ".png", ".jpg", ".jpeg", ".webp"}:
+            return None, None
+        if attachment.size > MAX_BYTES:
+            return None, "Please send a screenshot under 12 MB."
+        try:
+            async with self.scanner:
+                try:
+                    data = await attachment.read()
+                except discord.HTTPException:
+                    data = await attachment.read(use_cached=True)
+                scan = await asyncio.to_thread(read_image, data)
+        except discord.HTTPException:
+            log.warning("Could not retrieve receipt attachment %s", attachment.id)
+            return None, "I couldn't open that image. Please upload the screenshot again."
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+            log.warning("Receipt OCR failed for attachment %s (%s, exit %s). Check OCR dependencies.",
+                        attachment.id, type(exc).__name__, getattr(exc, "returncode", "-"))
+            if manual:
+                return None, "Scanner unavailable. Check Chim's OCR dependencies and host logs."
+            return None, "I couldn't scan this image. Please ask staff to check it."
+
+        text = scan.text
+        receipt = parse_receipt(text)
+        if receipt is None and not scan.looks_like_receipt(filename):
+            log.debug("No receipt match for attachment %s (%d text lines)", attachment.id, len(scan.lines))
+            return None, "No readable payment details. Try the original full-size screenshot." if manual else None
+        if needs_status_check(normalize_receipt(text)):
+            return None, CHECK_STATUS
+        reason = scan.resend_reason(filename)
+        if reason:
+            return None, reason
+        if receipt is None or (receipt.cents is None and not receipt.reference and not receipt.date):
+            return None, REVIEW
+        return receipt, None
+
+    @app_commands.guild_only()
+    async def check_receipt(self, interaction: discord.Interaction, message: discord.Message):
+        """Private staff diagnostic. Never record another payment or notify the customer."""
+        from cogs.tickets import is_staff
+        config = await self.bot.db.fetchone("SELECT staff_role_id FROM ticket_config WHERE guild_id=?",
+                                            (interaction.guild_id,))
+        if not is_staff(interaction.user, config["staff_role_id"] if config else None):
+            return await interaction.response.send_message("Only ticket staff can check receipts.", ephemeral=True)
+        if not await self.open_ticket(message):
+            return await interaction.response.send_message(
+                "Auto-scan is off here. This channel isn't an open Chim ticket.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        for attachment in message.attachments:
+            receipt, reason = await self.scan_one(attachment, manual=True)
+            if receipt:
+                return await interaction.followup.send("Private scan only. No record added.",
+                                                       embed=receipt_embed(receipt, False), ephemeral=True)
+            if reason:
+                return await interaction.followup.send(reason, ephemeral=True)
+        await interaction.followup.send("Select a message with a PNG, JPG or WebP attachment.", ephemeral=True)
+
     @commands.Cog.listener()
     async def on_message(self, message):
         if (not message.guild or message.author.bot or message.webhook_id
-                or not message.attachments):
-            return
-        if not await self.bot.db.fetchone(
-            "SELECT 1 FROM tickets WHERE channel_id=? AND guild_id=? AND closed=0",
-            (message.channel.id, message.guild.id),
-        ):
+                or not message.attachments or not await self.open_ticket(message)):
             return
         prompted = False
+        options = dict(mention_author=False, allowed_mentions=discord.AllowedMentions.none())
         for attachment in message.attachments:
-            filename = attachment.filename
-            kind = (attachment.content_type or "").split(";")[0].lower()
             try:
-                if kind == "application/pdf" or filename.lower().endswith(".pdf"):
-                    if not DOWNLOAD_NAME.search(filename):
-                        continue
-                    reason = DOWNLOADED
-                elif (kind in {"image/png", "image/jpeg", "image/webp", "image/jpg"}
-                      or (kind in {"", "application/octet-stream"} and
-                          filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp")))):
-                    if attachment.size > MAX_BYTES:
-                        if not prompted:
-                            await message.reply("Please send a screenshot under 12 MB.", mention_author=False)
-                            prompted = True
-                        continue
-                    async with self.scanner:
-                        data = await attachment.read()
-                        try:
-                            scan = await asyncio.to_thread(read_image, data)
-                        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
-                            log.warning("Receipt OCR unavailable for attachment %s (%s). Check OCR dependencies.",
-                                        attachment.id, type(exc).__name__)
-                            if not prompted:
-                                await message.reply("I couldn't scan this image. Please ask staff to check it.",
-                                                    mention_author=False)
-                                prompted = True
-                            continue
-                        receipt = parse_receipt(scan.text)
-                        if receipt is None and not scan.looks_like_receipt(filename):
-                            continue
-                        reason = scan.resend_reason(filename)
-                        if not reason and receipt is None and INCOMPLETE.search(normalize_receipt(scan.text)):
-                            reason = CHECK_STATUS
-                        if not reason and (receipt is None or
-                                           (receipt.cents is None and not receipt.reference and not receipt.date)):
-                            reason = REVIEW
-                        if not reason:
-                            duplicate = await self.record(message, attachment, receipt)
-                elif kind in {"image/heic", "image/heif"} or filename.lower().endswith((".heic", ".heif")):
-                    reason = "Please send a full-screen screenshot as PNG or JPG."
-                else:
-                    continue
-                if reason:
-                    if not prompted:
-                        await message.reply(reason, mention_author=False,
-                                            allowed_mentions=discord.AllowedMentions.none())
-                        prompted = True
-                    continue
-                await message.reply("You've sent a receipt!", embed=receipt_embed(receipt, duplicate),
-                                    mention_author=False, allowed_mentions=discord.AllowedMentions.none())
-            except (OSError, subprocess.SubprocessError, discord.HTTPException, ValueError) as exc:
-                log.warning("Receipt processing failed for attachment %s (%s)",
-                            attachment.id, type(exc).__name__)
+                receipt, reason = await self.scan_one(attachment)
+                if reason and not prompted:
+                    await message.reply(reason, **options)
+                    prompted = True
+                if receipt:
+                    duplicate = await self.record(message, attachment, receipt)
+                    try:
+                        await message.reply("You've sent a receipt!", embed=receipt_embed(receipt, duplicate),
+                                            **options)
+                    except discord.Forbidden:
+                        log.warning("Check Embed Links permission in channel %s", message.channel.id)
+                        await message.reply("Receipt detected. Please wait for staff review.", **options)
+            except discord.HTTPException as exc:
+                log.warning("Receipt reply failed in channel %s (HTTP %s)", message.channel.id, exc.status)
 
 
 async def setup(bot):

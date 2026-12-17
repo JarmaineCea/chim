@@ -16,6 +16,13 @@ def scan(data):
             raise ValueError("Image too large")
         image = ImageOps.exif_transpose(original).convert("L")
     image.thumbnail((3200, 3200))
+    # Small chat previews often lose all but the largest amount in sparse OCR.
+    if image.width < 960 and image.height > image.width:
+        scale = min(5, 960 / image.width, 2800 / image.height)
+        if scale > 1:
+            image = image.resize((round(image.width * scale), round(image.height * scale)),
+                                 Image.Resampling.LANCZOS)
+            image = ImageOps.autocontrast(image)
     directories = [Path(tessdata.data_path()), Path(tessdata.__file__).parent / "share" / "tessdata"]
     if site.getuserbase():
         directories.append(Path(site.getuserbase()) / "share" / "tessdata")

@@ -543,6 +543,32 @@ async def test():
             await tracker.on_message(msg)
             assert "165.00" in msg.reply.await_args.kwargs["embed"].fields[0].value
             assert (await b.db.fetchone("SELECT cents FROM receipts WHERE attachment_id=405"))["cents"] == 16500
+            photo.id = 406
+            ocr.return_value = Scan([line("PHP 50M", .15)], 2.16)
+            await tracker.on_message(msg)
+            assert msg.reply.await_args.args[0] == UNCERTAIN
+            ocr.return_value = Scan([line("Transfer Result", .08), line("Transfer Successful!", .2),
+                                     line("Transfer Amount", .55), line("Transfer Fee", .61),
+                                     line("Total Amount", .67), line("Reference Number", .73),
+                                     line("Transaction Date & Time", .8), line("Share", .87), line("Done", .94),
+                                     dict(text="PHP 50.00", x=.78, y=.548),
+                                     dict(text="PHP 5.00", x=.78, y=.612),
+                                     dict(text="PHP 55.00", x=.78, y=.67),
+                                     dict(text="BC12345678901", x=.56, y=.731),
+                                     dict(text="17 Dec 2026, 18:30", x=.58, y=.801)], 2.16)
+            check = NS(guild_id=22, user=NS(guild_permissions=discord.Permissions.none(),roles=[]),
+                       response=AsyncMock(), followup=AsyncMock())
+            assert b.tree.get_command("Check receipt", type=discord.AppCommandType.message)
+            await tracker.check_receipt(check, msg)
+            check.response.defer.assert_not_awaited()
+            check.user.guild_permissions = discord.Permissions.all()
+            await tracker.check_receipt(check, msg)
+            private = check.followup.send.await_args.kwargs
+            assert private["ephemeral"] and "BC12345678901" in private["embed"].fields[2].value
+            assert not await b.db.fetchone("SELECT 1 FROM receipts WHERE attachment_id=406")
+            await tracker.on_message(msg)
+            assert "50.00" in msg.reply.await_args.kwargs["embed"].fields[0].value
+            assert (await b.db.fetchone("SELECT cents FROM receipts WHERE attachment_id=406"))["cents"] == 5000
             ocr.side_effect = OSError()
             await tracker.on_message(msg)
             assert "couldn't scan" in msg.reply.await_args.args[0]

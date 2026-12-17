@@ -21,7 +21,8 @@ if ([long]$decoder.PixelWidth * $decoder.PixelHeight -gt 16000000) { exit 2 }
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
 if (!$engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
 $transform = [Windows.Graphics.Imaging.BitmapTransform]::new()
-$scale = [Math]::Min(3.0, [Math]::Min(3600.0, [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) / [Math]::Max($decoder.PixelWidth, $decoder.PixelHeight))
+$maxScale = if ($decoder.PixelWidth -lt 320) { 6.0 } else { 3.0 }
+$scale = [Math]::Min($maxScale, [Math]::Min(3600.0, [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) / [Math]::Max($decoder.PixelWidth, $decoder.PixelHeight))
 $transform.ScaledWidth = $decoder.PixelWidth * $scale
 $transform.ScaledHeight = $decoder.PixelHeight * $scale
 $operation = $decoder.GetSoftwareBitmapAsync(

@@ -180,7 +180,7 @@ class Bot(commands.Bot):
     async def on_app_command_completion(self, interaction, command):
         # A deferred slash response may finish as an edit. Its interaction ID
         # lets us skip the fallback if a newer sticky already covers it.
-        if command.qualified_name.split()[0] != "sticky":
+        if command.qualified_name.split()[0] != "sticky" and command.qualified_name != "Check receipt":
             self.schedule_sticky_refresh(interaction.channel, after_id=interaction.id)
 
     # ---------- sticky ----------

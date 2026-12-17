@@ -79,6 +79,10 @@ Append only the settings you need from shop.env.example to your local .env. Use 
 
 ## Payment receipts
 
+See [receipt recognition checks](RECEIPTS.md) for source guides and test coverage.
+
+If a payment screenshot gets no reply, ticket staff can right-click or long-press the original message and choose **Apps → Check receipt**. This privately checks the first supported attachment without recording it again. It also reports if the channel is outside an open Chim ticket, the attachment cannot be read, or the scanner is unavailable. Check the host startup log for “Receipt scanner active” and grant Chim Send Messages, Read Message History and Embed Links in the ticket.
+
 Chim reads bank transfers, e-wallet payments, QR payments, card receipts and remittances. It checks transaction details even when the issuer is unfamiliar. It recognizes English and some Filipino labels, decimal points and decimal commas. Clearly marked pending, failed, declined or reversed transfers are excluded from receipt records. Staff should verify every transaction. Layouts, languages and OCR accuracy vary.
 
 Chim scans new PNG, JPEG and WebP attachments up to 12 MiB and 16 megapixels in open Chim tickets. Windows uses PowerShell 5.1 and Windows OCR. Other hosts use the local Tesseract worker and English data installed from requirements.txt. No receipt is sent to a cloud OCR provider. Unrelated images are ignored. Recognizable but unreadable receipts and scanner failures prompt staff review. HEIC and HEIF uploads prompt a PNG or JPG request.
