@@ -67,6 +67,12 @@ async def check_decor(bot):
         assert search(saved, "angry")[0].sku == angry["id"]
         assert search(saved, "hello kitty snowfall")
         assert search(saved, "woodsprites bundle")[0].piece_count == 3
+        avengers, _, _ = await offline.lookup("avengers doomsday")
+        assert len(avengers) == 20 and sum(item.is_bundle for item in avengers) == 4
+        assert search(saved, "marvel") == avengers
+        assert search(saved, "dr doom bundle")[0].sku == "1579650400896946267"
+        latest, _, _ = await offline.lookup("latest")
+        assert {i.sku for i in latest[:20]} == {i.sku for i in avengers}
         assert not await bot.db.fetchone("SELECT 1 FROM decor_catalog")
     reply = AsyncMock()
     msg = NS(guild=NS(id=708),author=NS(bot=False,id=703),webhook_id=None,

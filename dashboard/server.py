@@ -231,6 +231,29 @@ if __name__=="__main__":
     args=parser.parse_args()
     if not args.source.is_file():
         parser.error("Chim database missing. Set --source to your bot.db path.")
+    # Use the same sign-in methods as hosted mode, with a loopback-only listener.
+    import sys
+    from dotenv import dotenv_values
+    if not __package__:
+        sys.path.insert(0, str(ROOT.parent))
+    from dashboard.discord_login import DiscordLogin
+    env_file = ROOT.parent / ".env"
+    if not env_file.is_file():
+        env_file = args.source.resolve().parent / ".env"
+    settings = {**dotenv_values(env_file, encoding="utf-8-sig"), **os.environ}
+    discord_login = DiscordLogin.from_env(settings)
+    password = settings.get("LEDGER_PASSWORD") or ""
+    if discord_login or password:
+        from aiohttp import web
+        from dashboard.hosted import application, LOCAL_ORIGIN
+        app = application(Ledger(args.source, args.store), LOCAL_ORIGIN, password,
+                          discord_login=discord_login, local=True)
+        def ready(_):
+            print("Amaya | Press Ctrl+C to stop.", LOCAL_ORIGIN, flush=True)
+            if not args.no_browser:
+                webbrowser.open(LOCAL_ORIGIN)
+        web.run_app(app, host="127.0.0.1", port=8765, access_log=None, print=ready)
+        raise SystemExit
     server,url=serve(args.source,args.store)
     print("Amaya | Keep this window open. Press Ctrl+C to stop.\nPrivate link for this session:",url,flush=True)
     if not args.no_browser:

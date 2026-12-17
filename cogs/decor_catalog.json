@@ -1,4 +1,25 @@
-{"data":{"game":"discord","shopDate":"2026-12-16","stale":true,"sections":[
+{"data":{"game":"discord","shopDate":"2026-12-17","stale":true,"sections":[
+{"title":"Avengers: Doomsday","items":[
+{"id":"1579650400896946267","name":"Doctor Doom Bundle","type":"Bundle","price":{"currency":"USD","amount":23.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1579650400896946267"}},
+{"id":"1579652187804401675","name":"Captain America Bundle","type":"Bundle","price":{"currency":"USD","amount":16.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1579652187804401675"}},
+{"id":"1579652568013864960","name":"Thor Bundle","type":"Bundle","price":{"currency":"USD","amount":16.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1579652568013864960"}},
+{"id":"1579652760511451317","name":"Nightcrawler Bundle","type":"Bundle","price":{"currency":"USD","amount":16.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1579652760511451317"}},
+{"id":"1579627916692693103","name":"Doctor Doom (Base)","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_a554c2bda1a3b52d4879c3fc3005163b.png?size=320&passthrough=false"}},
+{"id":"1579634042704232568","name":"Doctor Doom (Energy)","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_38a16f12efb9d3a866cdc355a7035452.png?size=320&passthrough=false"}},
+{"id":"1579643924790775818","name":"Captain America","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_cf9dca5be7dd5eed9596b212b6d92c05.png?size=320&passthrough=false"}},
+{"id":"1579644790868287519","name":"Thor","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_a29315a75b0758b87fc3f2b3802c3bdc.png?size=320&passthrough=false"}},
+{"id":"1579644962671296644","name":"Black Panther","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_6c22c723ef53d032bbc58a6c1aee7a7b.png?size=320&passthrough=false"}},
+{"id":"1579645088617734345","name":"Cyclops","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_aace83e2b3a298d11dafaa82ef1f2be1.png?size=320&passthrough=false"}},
+{"id":"1579645263516274718","name":"Gambit","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_ff5bcc39b872e5de4790aef8aa22d347.png?size=320&passthrough=false"}},
+{"id":"1579645541501902988","name":"Nightcrawler","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_e1978da0868db1dc0f11fa6a748e548f.png?size=320&passthrough=false"}},
+{"id":"1579645657470337194","name":"Shang-Chi","type":"Avatar Decoration","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/avatar-decoration-presets/a_9712cf339f805e306e7db61c36865f24.png?size=320&passthrough=false"}},
+{"id":"1579645777821704276","name":"Doctor Doom","type":"Nameplate","price":{"currency":"USD","amount":8.99}},
+{"id":"1579646432116211844","name":"Captain America","type":"Nameplate","price":{"currency":"USD","amount":8.99}},
+{"id":"1579646602480582818","name":"Thor","type":"Nameplate","price":{"currency":"USD","amount":8.99}},
+{"id":"1579646766377214002","name":"Nightcrawler","type":"Nameplate","price":{"currency":"USD","amount":8.99}},
+{"id":"1579646894098088087","name":"The Thing","type":"Nameplate","price":{"currency":"USD","amount":8.99}},
+{"id":"1579647065431216319","name":"Doctor Doom (Base)","type":"Profile Effect","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/ab2c50ef9ddccbb183bb2731e51932b20a77458b7fdbeb4d71a8112a69d14c26"}},
+{"id":"1579647229076177028","name":"Doctor Doom (Energy)","type":"Profile Effect","price":{"currency":"USD","amount":8.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/988553290a62409e80d26b517d84f42a458c88c2eb61711945f8a92092f4df13"}}]},
 {"title":"Winter Hello Kitty And Friends","items":[
 {"id":"1574573513312829541","name":"Cinnamoroll Frost Bundle","type":"Bundle","price":{"currency":"USD","amount":37.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1574573513312829541"}},
 {"id":"1574589642760654908","name":"Hello Kitty Frost Bundle","type":"Bundle","price":{"currency":"USD","amount":19.99},"images":{"card":"https://cdn.discordapp.com/media/v1/collectibles-shop/bundle-fg-static/1574589642760654908"}},

@@ -9,7 +9,7 @@ Test with DEV_GUILD_ID set to your test server before syncing globally. Enable m
 
 ## Decoration search
 
-* Use `.search latest` to browse current items in the order Chim first saw them, newest first. Items from the same batch are ordered by descending Discord SKU. This approximates release order. Chim checks itemshop.gg about every two minutes while running and respects retry delays.
+* Use `.search latest` to browse current items in the order Chim first saw them, newest first. Items from the same batch keep shop order. Chim checks itemshop.gg about every two minutes while running and respects retry delays.
 * Use `.search Chococat Bundle` or part of an item name. The requester can page through matches. View in Shop opens the Discord product. Run the search again if the controls expire after ten minutes. When there are no live matches, Chim checks older saved listings. Keep cogs/decor_catalog.json with the bot for first startup during an outage.
 * Use `.search prices` for a private PHP quote without a product search. Select the row matching the Discord price and NB status. For example, ₱250 without NB and ₱250 with NB are different rows.
 * On a product result, members with Manage Server or the configured ticket staff role can preview a row and choose Save for this item. The saved price appears on future searches for that item in this server. To remove it, select My price isn't listed and then Clear saved tier.

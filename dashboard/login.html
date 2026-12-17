@@ -3,11 +3,19 @@
 <title>Amaya · Sign in</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#fff7f9;color:#402d39;font:16px system-ui;display:grid;place-items:center;min-height:100svh}
-form{width:min(90vw,390px);background:white;padding:36px;border:1px solid #f4dce6;border-radius:24px;box-shadow:0 16px 60px #9021440d}
+main{width:min(90vw,390px);background:white;padding:36px;border:1px solid #f4dce6;border-radius:24px;box-shadow:0 16px 60px #9021440d}
+a{display:block;text-decoration:none;text-align:center;background:#4752c4;color:white;padding:14px;border-radius:12px;font-weight:650}
+a:hover{background:#3942a2}a+form{border-top:1px solid #f4dce6;margin-top:22px;padding-top:20px}
 h1{font-size:36px;letter-spacing:-2px;margin:0}p{color:#92556e;margin:0 0 30px;font-size:13px}
 label{font-size:14px;font-weight:600}input,button{width:100%;font:inherit;padding:13px;border:1px solid #decbd3;border-radius:12px;margin-top:8px}
 button{background:#ffb3c8;color:#402d39;font-weight:bold;border:none;cursor:pointer}div{font-size:14px;color:#962848;margin-top:10px}
-</style></head><body><form method="post" action="/login">
+</style></head><body><main>
 <h1>amaya</h1><p>Shop ledger · Owner access</p>
+<div role="alert"><!--notice--></div>
+<!--discord-->
+<!--password-->
+<form method="post" action="/login">
 <label>Ledger password<input type="password" name="password" autocomplete="current-password" required></label>
-<div role="alert"><!--notice--></div><button>Sign in</button></form></body></html>
+<button>Sign in</button></form>
+<!--endpassword-->
+</main></body></html>

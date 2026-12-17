@@ -232,6 +232,7 @@ def normalize(text):
 
 def search(items, query):
     key = normalize(query)
+    key = re.sub(r"\bdr doom\b", "doctor doom", key)
     if not key:
         return []
     found = []
@@ -243,7 +244,9 @@ def search(items, query):
             rank = 1
         elif key in name:
             rank = 2
-        elif all(word in normalize(f"{item.name} {item.kind} {item.category}") for word in key.split()):
+        elif all(word in normalize(f"{item.name} {item.kind} {item.category}") or
+                 (word == "marvel" and item.category == "Avengers: Doomsday")
+                 for word in key.split()):
             rank = 3
         else:
             continue
@@ -264,12 +267,16 @@ class Catalog:
         self.archive = {}
         self.first_seen = {}
         self.snapshot = None
+        self.snapshot_date = ""
+        self.shop_date = ""
 
     async def bundled(self):
         if self.snapshot is None:
             try:
                 raw = await asyncio.to_thread(SNAPSHOT.read_text, encoding="utf-8")
-                self.snapshot = parse_catalog(json.loads(raw))
+                payload = json.loads(raw)
+                self.snapshot = parse_catalog(payload)
+                self.snapshot_date = payload["data"].get("shopDate") or ""
             except (OSError, KeyError, TypeError, AttributeError, ValueError):
                 log.exception("Cannot load bundled decoration catalog")
                 self.snapshot = ([EXAMPLE], None, True)
@@ -277,9 +284,19 @@ class Catalog:
 
     async def lookup(self, query):
         items, source, stale = await self.get()
+        if stale and self.shop_date:
+            bundled = await self.bundled()
+            if self.snapshot_date > self.shop_date:
+                # An older database may predate the release bundled with an update.
+                saved = {item.sku: item for item in bundled[0]}
+                for item in items:
+                    saved.setdefault(item.sku, item)
+                items = list(saved.values())
+                if query.casefold() == "latest":
+                    return items, SOURCE, True
         if query.casefold() == "latest":
-            # First observed by Chim, with SKU order as a tie-breaker within a batch.
-            newest = sorted(items, key=lambda i: (self.first_seen.get(i.sku, 0), int(i.sku)), reverse=True)
+            # Preserve shop order for each batch. Discord can allocate IDs before release.
+            newest = sorted(items, key=lambda i: self.first_seen.get(i.sku, 0), reverse=True)
             return newest, source, stale
         results = search(items, query)
         if not results:
@@ -326,6 +343,7 @@ class Catalog:
                 await self.db.execute("INSERT OR REPLACE INTO decor_catalog VALUES (1,?,?,?)",
                                       (etag, now, json.dumps(payload, separators=(",", ":"))))
                 self.archive, self.first_seen = archive, seen
+                self.shop_date = payload["data"].get("shopDate") or ""
                 self.current, self.etag = parsed, etag
 
     async def get(self, *, background=False):
@@ -341,6 +359,7 @@ class Catalog:
                         parsed = parse_catalog(cached)
                         self.archive = {i["sku"]: Item(**i) for i in cached.get("_archive", [])}
                         self.first_seen = cached.get("_first_seen", {})
+                        self.shop_date = cached["data"].get("shopDate") or ""
                         self.current = parsed
                     except (KeyError, TypeError, AttributeError, ValueError):
                         log.warning("Ignoring invalid cached decoration data")

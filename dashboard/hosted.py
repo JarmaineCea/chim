@@ -14,9 +14,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
+from .discord_login import DiscordLogin
 from .server import ASSETS, ROOT, Ledger, today
 
 COOKIE = "__Host-amaya"
+LOCAL_ORIGIN = "http://127.0.0.1:8765"
 TTL = 8 * 3600
 log = logging.getLogger("amaya")
 
@@ -58,19 +60,25 @@ async def schedule(ledger, folder):
         await asyncio.sleep(1800)
 
 
-def application(ledger, origin, password, proxy=None):
+def application(ledger, origin, password, proxy=None, *, discord_login=None, local=False):
     url = urlsplit(origin)
-    if (url.scheme != "https" or not url.hostname or url.username is not None
+    if local:
+        if origin != LOCAL_ORIGIN or proxy:
+            raise ValueError("The local ledger must use the fixed loopback address.")
+    elif (url.scheme != "https" or not url.hostname or url.username is not None
             or origin != "https://" + url.netloc):
         raise ValueError("Set LEDGER_ORIGIN to the exact https://host[:port] without a path.")
-    if len(password.strip()) < 16:
+    if (password or not discord_login) and len(password.strip()) < 16:
         raise ValueError("Set a unique LEDGER_PASSWORD of at least 16 characters.")
+    cookie = "amaya-local" if local else COOKIE
     sessions, failures = {}, deque()
 
     @web.middleware
     async def guard(request, handler):
         secure = request.secure or (proxy and request.remote == proxy and
                                    request.headers.get("X-Forwarded-Proto") == "https")
+        if local:
+            secure = request.remote == "127.0.0.1"
         if not secure or request.host.lower() != url.netloc.lower():
             raise web.HTTPForbidden()
         if request.method == "POST" and request.headers.get("Origin") != origin:
@@ -85,15 +93,21 @@ def application(ledger, origin, password, proxy=None):
             "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
                                        "img-src 'self' data:; frame-ancestors 'none'; "
                                        "base-uri 'none'; form-action 'self'"})
+        if isinstance(result, web.HTTPException):
+            raise result
         return result
 
     app = web.Application(middlewares=[guard], client_max_size=16384)
 
     def authenticated(request):
-        return sessions.get(request.cookies.get(COOKIE), 0) > time.monotonic()
+        return sessions.get(request.cookies.get(cookie), 0) > time.monotonic()
 
     def login_page(message="", status=200):
         html = (ROOT / "login.html").read_text(encoding="utf8")
+        if discord_login:
+            html = html.replace("<!--discord-->", '<a href="/auth/discord">Sign in with Discord</a>')
+        if not password:
+            html = html.partition("<!--password-->")[0] + html.partition("<!--endpassword-->")[2]
         return web.Response(text=html.replace("<!--notice-->", message),
                             content_type="text/html", status=status)
 
@@ -109,6 +123,10 @@ def application(ledger, origin, password, proxy=None):
         if not secrets.compare_digest(form.get("password", "").encode(), password.encode()):
             failures.append(now)
             return login_page("Incorrect password. Try again.", 401)
+        return issue_session()
+
+    def issue_session():
+        now = time.monotonic()
         for key in list(sessions):
             if sessions[key] <= now:
                 del sessions[key]
@@ -117,14 +135,15 @@ def application(ledger, origin, password, proxy=None):
         key = secrets.token_urlsafe(32)
         sessions[key] = now + TTL
         response = web.Response(status=303, headers={"Location": "/"})
-        response.set_cookie(COOKIE, key, secure=True, httponly=True, samesite="Strict",
+        response.set_cookie(cookie, key, secure=not local, httponly=True,
+                            samesite="Lax" if discord_login else "Strict",
                             path="/", max_age=TTL)
         return response
 
     async def logout(request):
-        sessions.pop(request.cookies.get(COOKIE), None)
+        sessions.pop(request.cookies.get(cookie), None)
         response = web.Response(status=303, headers={"Location": "/"})
-        response.set_cookie(COOKIE, "", secure=True, httponly=True, path="/", max_age=0)
+        response.set_cookie(cookie, "", secure=not local, httponly=True, path="/", max_age=0)
         return response
 
     async def asset(request):
@@ -156,7 +175,10 @@ def application(ledger, origin, password, proxy=None):
         app.router.add_get(path, asset)
     app.router.add_get("/api", api)
     app.router.add_post("/api", api)
-    app.router.add_post("/login", login)
+    if password:
+        app.router.add_post("/login", login)
+    if discord_login:
+        discord_login.install(app, origin, cookie, not local, login_page, issue_session)
     app.router.add_post("/logout", logout)
     return app
 
@@ -167,7 +189,8 @@ async def start_dashboard(source):
     folder = source.parent
     ledger = Ledger(source, Path(env.get("LEDGER_PATH") or folder / "amaya-ledger.db"))
     proxy = env.get("LEDGER_PROXY_IP")
-    app = application(ledger, env.get("LEDGER_ORIGIN",""), env.get("LEDGER_PASSWORD",""), proxy)
+    app = application(ledger, env.get("LEDGER_ORIGIN",""), env.get("LEDGER_PASSWORD",""), proxy,
+                      discord_login=DiscordLogin.from_env(env))
     context = None
     if not proxy:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
