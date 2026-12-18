@@ -1,6 +1,8 @@
 """Button role panels: members click a button to toggle a role."""
 from __future__ import annotations
 
+from typing import Literal
+
 import discord
 from utils import mentions
 from utils.spacing import spaced
@@ -25,14 +27,30 @@ class Roles(commands.GroupCog, group_name="rolepanel", group_description="Button
         return await panels.panel_autocomplete(interaction, current, "role")
 
     @app_commands.command(name="create", description="Post a new role panel message")
+    @app_commands.rename(panel_type="type")
+    @app_commands.describe(panel_type="Embed (default) or Plain text",
+                           title="Optional heading, shown as the first line in Plain mode",
+                           description="Panel message. Use \\n for a new line.")
     async def create(self, interaction: discord.Interaction, channel: discord.TextChannel,
-                     title: str = "Pick your roles",
+                     panel_type: Literal["Embed", "Plain"] = "Embed",
+                     title: str | None = None,
                      description: str = "Click a button to get or remove a role."):
-        embed = discord.Embed(title=spaced(title, 256), description=spaced(description.replace("\\n", "\n"), 4096),
-                              colour=discord.Colour.blurple())
-        card = await cards.resolve(self.db, interaction.guild, interaction.user,
-                                   description.replace("\\n", "\n"))
-        msg = await channel.send(**mentions.public_post(**(card or {"embed": embed})))
+        body = description.replace("\\n", "\n")
+        if panel_type == "Plain":
+            content = spaced(f"{title}\n{body}" if title else body)
+            if cards.TAG.search(content):
+                return await interaction.response.send_message(
+                    "Choose Embed to use a saved embed, or enter plain text.", ephemeral=True)
+            if not content.replace("\u200b", "").strip() or len(content.encode("utf-16-le")) > 4000:
+                return await interaction.response.send_message(
+                    "Enter 1 to 2,000 characters including the title.", ephemeral=True)
+            payload = {"content": content, "suppress_embeds": True}
+        else:
+            card = await cards.resolve(self.db, interaction.guild, interaction.user, body)
+            payload = card or {"embed": discord.Embed(
+                title=spaced(title or "Pick your roles", 256), description=spaced(body, 4096),
+                colour=discord.Colour.blurple())}
+        msg = await channel.send(**mentions.public_post(**payload))
         await self.db.execute("INSERT INTO panels (message_id, channel_id, guild_id, kind) VALUES (?, ?, ?, 'role')",
                               (msg.id, channel.id, interaction.guild_id))
         await interaction.response.send_message(

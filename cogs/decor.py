@@ -32,14 +32,14 @@ class Tier:
 # Keyed by Discord's PHP price WITH NB. A regular price can also be another
 # item's NB price, so an unqualified peso amount isn't enough to set a tier.
 TIERS = {
-    209: Tier(250, 110, 80, 90),
-    250: Tier(339, 130, 90, 140),
-    295: Tier(380, 140, 95, 165),
-    339: Tier(425, 150, 135, 225),
-    359: Tier(None, None, 145, 250),
-    380: Tier(440, 190, 165, 260),
+    209: Tier(250, 100, 80, 90),
+    250: Tier(339, 120, 90, 140),
+    295: Tier(380, 135, 95, 165),
+    339: Tier(425, 155, 135, 225),
+    359: Tier(425, 165, 145, 250),
+    380: Tier(440, 180, 165, 260),
     425: Tier(475, 210, 220, 290),
-    459: Tier(539, 230, 255, 350),
+    459: Tier(539, 225, 255, 350),
 }
 
 # Estimated Discord PH tiers for individual cosmetics only. The catalog

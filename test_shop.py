@@ -53,6 +53,32 @@ async def test():
         assert {'ticket rename','ticket move','queue','deliver account','deliver custom','sticky copy','partnership stats','autoresponder add','buttonresponder add','buttonresponder panel create','tip','ban','kick','ping','send','embed'}<=cmds
         for cmd in b.tree.get_commands():cmd.to_dict(b.tree)
         from utils.spacing import spaced
+        from utils import panels as role_panels
+        create = b.tree.get_command("rolepanel").get_command("create")
+        option = next(p for p in create.parameters if p.display_name == "type")
+        assert [c.value for c in option.choices] == ["Embed", "Plain"]
+        ctx = NS(guild_id=77, guild=NS(id=77), user=NS(id=55), response=AsyncMock())
+        msg = NS(id=871, flags=discord.MessageFlags(), components=[], edit=AsyncMock())
+        target = NS(id=870, mention="<#870>", send=AsyncMock(return_value=msg))
+        await create.callback(create.binding, ctx, target, panel_type="Plain", description="hello  there\\nverify")
+        post = target.send.await_args.kwargs
+        assert post["content"] == spaced("hello  there\nverify") and post["suppress_embeds"]
+        assert "embed" not in post and "view" not in post
+        assert (await b.db.fetchone("SELECT kind FROM panels WHERE message_id=871"))[0] == "role"
+        await b.db.execute("INSERT INTO panel_buttons (message_id,label,style,role_id) VALUES (871,'Verify','primary',99)")
+        for count in (1, 0):
+            await role_panels.refresh(b.db, msg)
+            edit = msg.edit.await_args.kwargs
+            assert set(edit) == {"view", "allowed_mentions"} and len(edit["view"].children) == count
+            await b.db.execute("DELETE FROM panel_buttons WHERE message_id=871")
+        for invalid in ("x"*2001, "   ", "{embed:welcome}"):
+            await create.callback(create.binding, ctx, target, panel_type="Plain", description=invalid)
+            assert ctx.response.send_message.await_args.kwargs["ephemeral"]
+        assert target.send.await_count == 1
+        target.send.return_value = NS(id=872)
+        await create.callback(create.binding, ctx, target)
+        assert target.send.await_args.kwargs["embed"].title == "Pick your roles"
+        await b.db.execute("DELETE FROM panels WHERE message_id IN (871,872)")
         from utils.auto_buttons import prepare, split_template
         original = "  hello,  {user}!   \u3164\n\n\u2800   line  two  \n"
         protected = spaced(original)
@@ -617,20 +643,28 @@ async def test():
         ch.guild, ch.name, ch.category, ch.category_id = guild, "order-44", None, None
         ch.edit = AsyncMock()
         route = b.get_cog("Tickets").move_queued_ticket
-        assert await route(ch) is None
+        assert await route(ch, "336", "Dias") is None
+        ch.edit.assert_not_awaited()
         await b.db.execute("INSERT INTO tickets (channel_id,guild_id,owner_id,number) VALUES (44,77,66,1)")
         for categories in ([], [processing, NS(id=89, name="Processing")]):
             guild.categories = categories
-            assert "exactly one" in await route(ch)
+            assert "exactly one" in await route(ch, "336", "Dias")
+            ch.edit.assert_awaited_once_with(name="336．dias", reason="Ticket order queued")
+            ch.edit.reset_mock()
         guild.categories = [processing]
         ch.category_id = processing.id
-        assert await route(ch) == ""
+        await route(ch, "2", "Nitro Basic")
+        ch.edit.assert_awaited_once_with(name="2．nitro-basic", reason="Ticket order queued")
+        ch.edit.reset_mock()
+        ch.name = "2．nitro-basic"
+        assert await route(ch, "2", "Nitro Basic") == ""
+        assert "skipped" in await route(ch, "done", "Dias")
         ch.category_id, ch.name = None, "done-44"
-        assert await route(ch) is None
+        assert await route(ch, "336", "Dias") is None
         ch.name = "order-44"
         ch.edit.assert_not_awaited()
         ch.edit.side_effect = discord.Forbidden(NS(status=403,reason="Forbidden"),"Denied")
-        assert "Manage Channels" in await route(ch)
+        assert "Manage Channels" in await route(ch, "336", "Dias")
         ch.edit = AsyncMock()
         def interaction():
             return NS(channel=ch,channel_id=44,user=user,client=b,guild=guild,guild_id=77,response=AsyncMock(is_done=MagicMock(return_value=False)),followup=AsyncMock(),edit_original_response=AsyncMock())
@@ -649,7 +683,7 @@ async def test():
         assert "[processing](" in sent.edit.await_args.kwargs["content"]
         assert isinstance(sent.edit.await_args.kwargs["view"].children[0], discord.ui.Select)
         assert (await b.db.fetchone("SELECT status FROM queue_orders WHERE message_id=333"))["status"]=="processing"
-        ch.edit.assert_awaited_once_with(category=processing, sync_permissions=False, reason="Ticket order queued")
+        ch.edit.assert_awaited_once_with(name="1000．vp", category=processing, sync_permissions=False, reason="Ticket order queued")
         assert "moved to Processing" in i.edit_original_response.call_args.kwargs["content"]
         print(ascii(sent.content))
         assert sent.add_reaction.await_count==2 and '₱275' in sent.content and '<@66>' in sent.content

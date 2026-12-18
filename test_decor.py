@@ -10,9 +10,9 @@ from cogs.decor import Catalog, EXAMPLE, PricePicker, TIERS, quote, search, pars
 
 async def check_decor(bot):
     expected = [
-        (209,250,110,80,90), (250,339,130,90,140), (295,380,140,95,165),
-        (339,425,150,135,225), (359,None,None,145,250), (380,440,190,165,260),
-        (425,475,210,220,290), (459,539,230,255,350),
+        (209,250,100,80,90), (250,339,120,90,140), (295,380,135,95,165),
+        (339,425,155,135,225), (359,425,165,145,250), (380,440,180,165,260),
+        (425,475,210,220,290), (459,539,225,255,350),
     ]
     for nb, regular, gift, login_nb, login_regular in expected:
         t = TIERS[nb]
@@ -20,7 +20,8 @@ async def check_decor(bot):
         assert "$" not in quote(nb)
         assert [line.split("**")[1] for line in quote(nb).splitlines() if line] == [
             "Original DC price", "Shop prices", "Gift link", "Log-in"]
-    assert "No listed price" in quote(359)
+        assert f"**Gift link**  ₱{gift}" in quote(nb).splitlines()
+        assert f"**Gift link**  ₱{gift * 3}" in quote(nb, 3).splitlines()
     for price, nb in ((5.99,209),(7.99,250),(8.99,295),(9.99,339),(10.99,380),(12.99,425),(15.99,459)):
         assert estimate_nb("Avatar Decoration", dict(currency="USD",amount=price)) == nb
     assert estimate_nb("Bundle", dict(currency="USD",amount=15.99)) is None
@@ -31,7 +32,7 @@ async def check_decor(bot):
     # Count entries, even if they have the same cosmetic type.
     assert bundle_info("x",{},[{"type":"Nameplate"}]*3,209)==(209,3,False)
     assert bundle_info("x",{},[{"type":"Nameplate","quantity":4}],209)==(209,4,False)
-    assert "No listed price" in quote(359,3) and "₱435" in quote(359,3)
+    assert "₱495" in quote(359,3) and "₱435" in quote(359,3)
     for nb_price, regular_price, expected in (
         (None, None, "View in Shop"),
         (700, None, "₱700 with NB  ·  View in Shop without NB"),
@@ -41,7 +42,7 @@ async def check_decor(bot):
         result = quote(295,3,dc_nb=nb_price,dc_regular=regular_price)
         assert result.splitlines()[0] == "**Original DC price**  " + expected
         assert "Per item" not in result and "bought separately" not in result
-        assert all(p in result for p in ("₱420","₱285","₱495"))
+        assert all(p in result for p in ("₱405","₱285","₱495"))
     row = dict(id=EXAMPLE.sku, name=EXAMPLE.name, type="Bundle", price=dict(currency="USD",amount=28.99))
     other = dict(row, id="1234567890123456789",name="Chococat",type="Avatar Decoration")
     snow = dict(other, id="1574561354172338366", name="Hello Kitty Snowfall")
@@ -85,7 +86,7 @@ async def check_decor(bot):
         result = reply.await_args.kwargs["view"]
         rendered = str(result.to_components())
         assert result.items[0].sku == angry["id"] and len(result.items) > 1
-        assert "Check availability in Discord" in rendered and "₱110" in rendered
+        assert "Check availability in Discord" in rendered and "₱100" in rendered
     msg.content=".search prices"
     await cog.on_message(msg)
     assert isinstance(reply.await_args.kwargs["view"].children[0],PricePicker)
@@ -122,12 +123,12 @@ async def check_decor(bot):
     second = interaction.response.edit_message.await_args.kwargs["view"]
     rendered=str(second.to_components())
     assert EXAMPLE.url in rendered and "Profile Effect" in rendered and "Data from itemshop.gg" in rendered
-    assert "₱570" in rendered
+    assert "₱540" in rendered
     picker = next(i for i in second.walk_children() if isinstance(i,PricePicker))
     with patch.object(PricePicker,"values",["250"]):
         await picker.callback(interaction)
         args = interaction.response.send_message.await_args
-        assert args.kwargs["ephemeral"] and "view" not in args.kwargs and "₱390" in args.args[0]
+        assert args.kwargs["ephemeral"] and "view" not in args.kwargs and "₱360" in args.args[0]
         interaction.permissions.manage_guild=True
         await picker.callback(interaction)
     save=interaction.response.send_message.await_args.kwargs["view"]
@@ -143,26 +144,26 @@ async def check_decor(bot):
     msg.content=".search Chococat Bundle"
     await cog.on_message(msg)
     rendered=str(reply.await_args.kwargs["view"].to_components())
-    assert all(price in rendered for price in ("₱390","₱270","₱420")) and "$28" not in rendered
+    assert all(price in rendered for price in ("₱360","₱270","₱420")) and "$28" not in rendered
     msg.guild.id=709
     interaction.guild_id=msg.guild.id
     await cog.on_message(msg)
-    assert "₱390" not in str(reply.await_args.kwargs["view"].to_components())
+    assert "₱360" not in str(reply.await_args.kwargs["view"].to_components())
     msg.content=".search angry"
     await cog.on_message(msg)
     result=reply.await_args.kwargs["view"]
     rendered=str(result.to_components())
     assert result.items[0].sku == angry["id"] and "Estimated tier" in rendered
-    assert all(value in rendered for value in ("₱110","₱80","₱90"))
+    assert all(value in rendered for value in ("₱100","₱80","₱90"))
     assert any(isinstance(i,PricePicker) for i in result.walk_children())
     await bot.db.execute("INSERT INTO decor_tiers (guild_id,sku,nb_php) VALUES (?,?,?)",(709,angry["id"],250))
     await cog.on_message(msg)
     rendered=str(reply.await_args.kwargs["view"].to_components())
-    assert "Estimated tier" not in rendered and "₱130" in rendered and "₱110" not in rendered
+    assert "Estimated tier" not in rendered and "₱120" in rendered and "₱100" not in rendered
     msg.content=".search angry bundle"
     await cog.on_message(msg)
     rendered=str(reply.await_args.kwargs["view"].to_components())
-    assert "2 items" in rendered and "₱220" in rendered and "₱110" not in rendered
+    assert "2 items" in rendered and "₱200" in rendered and "₱100" not in rendered
     msg.content=".search woodsprites bundle"
     await cog.on_message(msg)
     result=reply.await_args.kwargs["view"]
@@ -170,7 +171,7 @@ async def check_decor(bot):
     assert "3 items" in rendered and "bought separately" not in rendered
     assert "**Original DC price**  [View in Shop](<https://discord.com/shop#itemSkuId=1447609132822560808>)" in rendered
     assert "₱885" not in rendered and "₱1,140" not in rendered
-    assert all(p in rendered for p in ("₱420","₱285","₱495"))
+    assert all(p in rendered for p in ("₱405","₱285","₱495"))
     picker=next(i for i in result.walk_children() if isinstance(i,PricePicker))
     with patch.object(PricePicker,"values",["295"]):
         await picker.callback(interaction)
@@ -183,7 +184,7 @@ async def check_decor(bot):
     await cog.on_message(msg)
     rendered=str(reply.await_args.kwargs["view"].to_components())
     assert "**Original DC price**  ₱700 with NB  ·  ₱900 without NB" in rendered
-    assert all(p in rendered for p in ("4 items","₱700","₱900","₱560","₱380","₱660"))
+    assert all(p in rendered for p in ("4 items","₱700","₱900","₱540","₱380","₱660"))
     # A background rotation adds a product, removes one, and updates a duplicate.
     fresh = dict(other, id="1000000000000001", name="Brand New Sparkle")
     rotated = dict(data=dict(game="discord", sections=[

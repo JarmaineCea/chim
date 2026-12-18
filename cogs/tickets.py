@@ -391,25 +391,43 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
     async def open_ticket_row(self, channel_id: int):
         return await self.db.fetchone("SELECT * FROM tickets WHERE channel_id = ? AND closed = 0", (channel_id,))
 
-    async def move_queued_ticket(self, channel) -> str | None:
+    async def move_queued_ticket(self, channel, quantity: str, item: str) -> str | None:
         """Return a private staff note, or None outside an active ticket."""
         if not isinstance(channel, discord.TextChannel) or not await self.open_ticket_row(channel.id):
             return None
         if _done_name(channel.name) or getattr(channel.category, "name", "").strip().casefold() == "done":
             return None
+        edits = {}
+        note = ""
+        # Keep the full quantity even when a long item needs shortening.
+        amount, product = _clean_channel_part(quantity), _clean_channel_part(item)
+        if not product or not amount or len(amount) > 98 or _done_name(amount):
+            note = " Rename skipped. Check the quantity and item name."
+        else:
+            name = f"{amount}{NAME_SEP}{product[:99 - len(amount)]}"
+            if channel.name != name:
+                edits["name"] = name
         destination = _stage_category(channel.guild, "processing")
         if destination is None:
-            return " Move skipped. The server needs exactly one category named Processing."
-        if channel.category_id == destination.id:
-            return ""
+            note += " Move skipped. The server needs exactly one category named Processing."
+        elif channel.category_id != destination.id:
+            edits.update(category=destination, sync_permissions=False)
+        if not edits:
+            return note
         try:
-            await channel.edit(category=destination, sync_permissions=False, reason="Ticket order queued")
+            await asyncio.wait_for(channel.edit(**edits, reason="Ticket order queued"), timeout=15)
+        except asyncio.TimeoutError:
+            return " Ticket update timed out. Check its name and category before editing manually."
         except discord.Forbidden:
-            return " Move failed. Check Chim's Manage Channels permission for the ticket and Processing."
+            return " Ticket update failed. Check Chim's Manage Channels permission for the ticket and Processing."
         except discord.HTTPException:
-            log.exception("Could not move ticket %s to Processing", channel.id)
-            return " Move failed. Check that Processing has space and move the ticket manually."
-        return " Ticket moved to Processing."
+            log.exception("Could not update queued ticket %s", channel.id)
+            return " Ticket update failed. Check the ticket name and Processing category manually."
+        if "category" in edits:
+            note += " Ticket moved to Processing."
+        if "name" in edits:
+            note += f" Ticket renamed to `{name}`."
+        return note
 
     async def build_panel_view(self, guild_id: int) -> discord.ui.View:
         view = discord.ui.View(timeout=None)

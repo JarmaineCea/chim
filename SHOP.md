@@ -20,6 +20,8 @@ Test with DEV_GUILD_ID set to your test server before syncing globally. Enable m
 
 ## Orders and tickets
 
+* In an open ticket, /queue renames the channel to quantity．item and moves it to Processing. For example, 336 and Dias become 336．dias. Queueing again uses the latest order. Done tickets keep their names and categories.
+
 * /queuechannel sets the order list per server and overrides ORDERLIST_CHANNEL_ID. Staff use /queue with item, quantity, payment, price and an optional member. Omission delivers to the command user. Payment and numeric price are required. The old multi-mention text field is replaced by Amaya's member picker.
 * The queued link opens the source channel. View Order List jumps to the exact order message. The selected customer is pinged on the original post. The text-only Processing and Delivered buttons change the status on new posts. Only staff can use them. Delivered is final. These buttons do not send a DM. ORDER_REACTIONS accepts space or comma separated emoji. Reactions are off by default.
 * Create one category named Done (case-insensitive). Renaming a ticket to done or a name starting with done followed by a dot or hyphen moves it there automatically, both in Discord and through /ticket rename. Existing permissions stay in place and the ticket remains open. If the category is missing or duplicated, Chim skips the move.
@@ -51,7 +53,8 @@ Copy a tag from /embed list. Both {embed:welcome} and {embed:[welcome]} load a s
 * /buttonresponder add and edit accept the tag in reply. Standalone panel replies support it too. These use the member clicking the button.
 * /send uses the sender. /dm and /dmrole use the individual recipient.
 * /sticky set and both /shophours messages use Chim as the user. Use server placeholders for general announcements.
-* /ticket panel accepts a tag in message. /rolepanel create and /buttonresponder panel create accept one in description. These use the staff member posting the panel. Repost panels to apply card edits.
+* /ticket panel accepts a tag in message. /rolepanel create (Embed mode) and /buttonresponder panel create accept one in description. These use the staff member posting the panel. Repost panels to apply card edits.
+* /rolepanel create defaults to Embed. Choose Plain under type for a regular message without link previews. Put the text in description and use \n for line breaks. An optional title appears on its own line. Add buttons with /rolepanel addrole in either mode.
 
 ## Rounded message cards
 

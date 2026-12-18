@@ -208,7 +208,7 @@ class Queue(commands.Cog):
         try:
             tickets = self.bot.get_cog("Tickets")
             move_note = ""
-            result = await tickets.move_queued_ticket(command_channel) if tickets else None
+            result = await tickets.move_queued_ticket(command_channel, quantity, item) if tickets else None
             if result is not None:
                 move_note = result
                 warning = await self.set_status(interaction.guild_id, sent.id, "processing", message=sent)
