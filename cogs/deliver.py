@@ -143,7 +143,7 @@ class Deliver(commands.GroupCog, name="deliver", description="Send a purchased i
         try:
             warnings.append(await self.bot.get_cog("Warranty").start(
                 interaction.channel_id, dm=dm, seller=interaction.user.id,
-                monitoring=with_form, recipient=user.id))
+                monitoring=with_form, recipient=user.id, item=item))
         except Exception:
             log.exception("Warranty registration failed in %s", interaction.channel_id)
             warnings.append("Already delivered. Check this warranty manually.")

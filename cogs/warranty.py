@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 
 import discord
@@ -13,7 +14,57 @@ log = logging.getLogger(__name__)
 WINDOW = 12 * 3600
 REMINDER = WINDOW - 3600
 DEFAULT_URL = "https://discord.com/channels/1021072905259450479/1056131524845654116"
-VOUCH = re.compile(r"^vouch\s+<@!?(\d+)>\s+for\s+(.+?)\s*,\s*(?:ty|thank\s*you)\b", re.I)
+KAZE_ID = 762629790314004480
+KAZE_TAG = re.compile(rf"<@!?{KAZE_ID}>")
+ALIASES = {
+    "dia": "dias", "diamond": "dias", "diamonds": "dias",
+    "rbx": "robux", "dekor": "decor", "dekors": "decor", "decors": "decor",
+    "netpliks": "netflix", "nflix": "netflix", "nitrobooster": "nitro",
+}
+FILLER = set("""a an the for to my your our i me and of with from sa po ko ng mga si
+                ty tyvm tysm thank thanks thankyou you sm kaze amaya legit fast smooth
+                transaction service order bought got item purchase received""".split())
+MODIFIERS = set("one month months mo m sl shared solo account acc premium prem".split())
+
+
+def near(word, target):
+    """Allow a single typo or adjacent swap, keeping short codes like VP exact."""
+    if word == target:
+        return True
+    if len(target) < 4 or abs(len(word) - len(target)) > 1:
+        return False
+    if len(word) != len(target):
+        short, long = sorted((word, target), key=len)
+        i = next((i for i, c in enumerate(short) if c != long[i]), len(short))
+        return short[i:] == long[i+1:]
+    diffs = [i for i, c in enumerate(word) if c != target[i]]
+    if len(diffs) == 1:
+        return len(target) > 4 or diffs[0] != 0
+    if len(diffs) == 2 and diffs[1] == diffs[0] + 1:
+        i = diffs[0]
+        return word[i:i+2] == target[i:i+2][::-1]
+    return False
+
+
+def words(text):
+    text = re.sub(r"<(?:[@#]|a?:|t:)[^<>]*>|https?://\S+", " ", text)
+    text = text.replace("\u3164", " ").replace("\u2800", " ")
+    text = unicodedata.normalize("NFKC", text).casefold().replace("\u200b", "")
+    return [ALIASES.get(w, w) for w in re.findall(r"[^\W\d_]+", text) if w not in FILLER]
+
+
+def is_vouch(word):
+    return bool(re.fullmatch(r"v+o+u+c+h+(?:ing|ed|es)?", word)) or (word.startswith("v") and near(word, "vouch"))
+
+
+def mentions_item(tokens, items):
+    labels = [set(words(item)) for item in items if item]
+    labels = [label - MODIFIERS or label for label in labels if label]
+    if not labels:
+        # Older/manual tickets can lack both a delivery and a queued item.
+        return any(len(t) > 1 and t not in MODIFIERS for t in tokens)
+    return any(all(any(near(token, part) for token in tokens) for part in label)
+               for label in labels)
 
 
 def vouch_url(guild_id):
@@ -26,17 +77,18 @@ def vouch_url(guild_id):
     return None
 
 
-def matches(msg, row):
+def matches(msg, row, queued_item=None):
     when = msg.created_at.timestamp()
-    if (msg.author.id != row["owner_id"] or msg.author.bot or msg.edited_at
-            or not row["started"] <= when < row["started"] + WINDOW):
+    deadline = row["started"] + WINDOW
+    if (msg.author.id != row["owner_id"] or msg.author.bot
+            or not row["started"] <= when < deadline
+            or (msg.edited_at and msg.edited_at.timestamp() >= deadline)):
         return False
-    match = VOUCH.match(msg.content.replace("\u2800", " ").replace("\u3164", " ").strip())
-    if not match or not match[2].strip() or int(match[1]) == row["owner_id"]:
+    if not KAZE_TAG.search(msg.content) or not any(u.id == KAZE_ID for u in msg.mentions):
         return False
-    if row["seller"] and int(match[1]) != row["seller"]:
-        return False
-    return any((a.content_type or "").startswith("image/") and a.width for a in msg.attachments)
+    tokens = set(words(msg.content))
+    vouches = {word for word in tokens if is_vouch(word)}
+    return bool(vouches) and mentions_item(tokens - vouches, (row["item"], queued_item))
 
 
 class Warranty(commands.Cog):
@@ -52,7 +104,7 @@ class Warranty(commands.Cog):
     def cog_unload(self):
         self.check.cancel()
 
-    async def start(self, ticket_id, *, dm=None, seller=None, monitoring=False, recipient=None):
+    async def start(self, ticket_id, *, dm=None, seller=None, monitoring=False, recipient=None, item=None):
         async with self.lock:
             ticket = await self.db.fetchone(
                 """SELECT t.* FROM tickets t LEFT JOIN ticket_types k
@@ -75,6 +127,8 @@ class Warranty(commands.Cog):
             if row["outcome"]:
                 return "Warranty already finalized. Check this ticket manually."
             if dm:
+                if item:
+                    await self.db.execute("UPDATE warranties SET item=? WHERE channel_id=?", (item, ticket_id))
                 if not row["seller"] or (monitoring and not row["needs_form"]):
                     await self.db.execute(
                         """UPDATE warranties SET started=?, seller=?, needs_form=?, reminded=0
@@ -109,8 +163,11 @@ class Warranty(commands.Cog):
         # Recheck original posts, including ones sent while Chim was offline.
         start = datetime.fromtimestamp(row["started"] - 1, timezone.utc)
         end = datetime.fromtimestamp(row["started"] + WINDOW + 1, timezone.utc)
+        queued = await self.db.fetchone(
+            """SELECT item FROM queue_orders WHERE guild_id=? AND source_channel_id=?
+               ORDER BY id DESC LIMIT 1""", (row["guild_id"], row["channel_id"]))
         async for msg in channel.history(limit=None, after=start, before=end, oldest_first=True):
-            if matches(msg, row) and not await self.db.fetchone(
+            if matches(msg, row, queued["item"] if queued else None) and not await self.db.fetchone(
                     "SELECT 1 FROM warranties WHERE vouch_id=? AND channel_id!=?", (msg.id, row["channel_id"])):
                 return msg.id
         return None
@@ -144,7 +201,8 @@ class Warranty(commands.Cog):
                     if now >= deadline-3600 and not row["reminded"] and time.time() < deadline:
                         actions = []
                         if not vouch:
-                            actions.append(f"post an unedited vouch with an item screenshot in <#{row['vouch_channel']}>")
+                            actions.append(f"post a vouch in <#{row['vouch_channel']}> with the word 'vouch', "
+                                           f"a ping for <@{KAZE_ID}> and your item name")
                         if "monitoring form" in missing:
                             actions.append("submit the monitoring form from your delivery DM")
                         await channel.send(

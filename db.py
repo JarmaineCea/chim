@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS warranties (
     vouch_channel INTEGER NOT NULL,
     started REAL NOT NULL,
     seller INTEGER,
+    item TEXT,
     needs_form INTEGER NOT NULL DEFAULT 0,
     form_at REAL,
     vouch_id INTEGER UNIQUE,
@@ -201,6 +202,7 @@ class Database:
         """Add columns introduced after the first release to existing databases."""
         buttons = dict.fromkeys(("button_label", "button_url", "button_reply", "button_key"), "TEXT")
         new_columns = {
+            "warranties": {"item": "TEXT"},
             "decor_tiers": {"piece_count": "INTEGER", "bundle_nb": "INTEGER", "bundle_regular": "INTEGER"},
             "embed_cards": {"compact_post": "INTEGER NOT NULL DEFAULT 0"},
             "autoresponders": buttons,

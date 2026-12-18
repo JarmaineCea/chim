@@ -304,21 +304,27 @@ def read_image(data: bytes) -> Scan:
     return Scan(**json.loads(result.stdout.decode("utf-8-sig")))
 
 
-def receipt_embed(receipt: Receipt, duplicate: bool) -> discord.Embed:
-    card = discord.Embed(colour=0xFEE3FF)
+def receipt_view(receipt: Receipt, duplicate: bool, *, private=False) -> discord.ui.LayoutView:
+    view = discord.ui.LayoutView(timeout=None)
+    card = discord.ui.Container()
     unit = {"PHP": "\u20b1", "$": "$", "\u00a5": "\u00a5", "": ""}.get(
         receipt.currency, receipt.currency + " ")
     amount = (f"+ {unit}{Decimal(receipt.cents) / 100:,.2f}"
               if receipt.cents is not None else "Unclear")
-    card.add_field(name="Amount Sent", value=f"```diff\n{amount}\n```", inline=False)
-    card.add_field(name="Date Sent", value=f"```\n{receipt.date or 'Unclear'}\n```", inline=False)
-    reference = f"||`{receipt.reference}`||" if receipt.reference else "Unclear"
-    card.add_field(name="Ref No.", value=reference, inline=False)
+    # Inline code keeps the reference inside Discord's tap-to-reveal spoiler.
+    reference = f"||`{receipt.reference:^28}`||" if receipt.reference else "Unclear"
+    card.add_item(discord.ui.TextDisplay(f"**Amount Sent**\n```diff\n{amount}\n```"))
+    card.add_item(discord.ui.TextDisplay(f"**Date Sent**\n```\n{receipt.date or 'Unclear'}\n```"))
+    card.add_item(discord.ui.TextDisplay(f"**Ref No.**\n{reference}"))
     if duplicate:
-        card.add_field(name="Possible duplicate", inline=False,
-                       value="This reference appeared before. Staff should check the original.")
-    card.set_footer(text="Staff will review your receipt to confirm its validity.")
-    return card
+        card.add_item(discord.ui.TextDisplay(
+            "**Possible duplicate**\nThis reference appeared before. Staff should check the original."))
+    card.add_item(discord.ui.Separator())
+    note = ("Private scan only. No record added." if private
+            else "Staff will review your receipt to confirm its validity.")
+    card.add_item(discord.ui.TextDisplay(f"-# {note}"))
+    view.add_item(card)
+    return view
 
 
 class Receipts(commands.Cog):
@@ -417,8 +423,8 @@ class Receipts(commands.Cog):
         for attachment in message.attachments:
             receipt, reason = await self.scan_one(attachment, manual=True)
             if receipt:
-                return await interaction.followup.send("Private scan only. No record added.",
-                                                       embed=receipt_embed(receipt, False), ephemeral=True)
+                return await interaction.followup.send(
+                    view=receipt_view(receipt, False, private=True), ephemeral=True)
             if reason:
                 return await interaction.followup.send(reason, ephemeral=True)
         await interaction.followup.send("Select a message with a PNG, JPG or WebP attachment.", ephemeral=True)
@@ -439,10 +445,9 @@ class Receipts(commands.Cog):
                 if receipt:
                     duplicate = await self.record(message, attachment, receipt)
                     try:
-                        await message.reply("You've sent a receipt!", embed=receipt_embed(receipt, duplicate),
-                                            **options)
+                        await message.reply(view=receipt_view(receipt, duplicate), **options)
                     except discord.Forbidden:
-                        log.warning("Check Embed Links permission in channel %s", message.channel.id)
+                        log.warning("Could not post receipt card in channel %s", message.channel.id)
                         await message.reply("Receipt detected. Please wait for staff review.", **options)
             except discord.HTTPException as exc:
                 log.warning("Receipt reply failed in channel %s (HTTP %s)", message.channel.id, exc.status)

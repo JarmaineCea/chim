@@ -20,6 +20,8 @@ Test with DEV_GUILD_ID set to your test server before syncing globally. Enable m
 
 ## Orders and tickets
 
+* Vouch within 12 hours in the configured vouch channel. The ticket opener should mention Kaze (762629790314004480), say “vouch” and name the item in any order. Corrections within the window count. A screenshot is optional. Chim compares the name with the delivered or latest queued item, allowing common aliases and minor typos. Without a recorded item, Chim can only check for descriptive text. Any required monitoring form is still due within the same window.
+
 * In an open ticket, /queue renames the channel to quantity．item and moves it to Processing. For example, 336 and Dias become 336．dias. Queueing again uses the latest order. Done tickets keep their names and categories.
 
 * /queuechannel sets the order list per server and overrides ORDERLIST_CHANNEL_ID. Staff use /queue with item, quantity, payment, price and an optional member. Omission delivers to the command user. Payment and numeric price are required. The old multi-mention text field is replaced by Amaya's member picker.

@@ -481,7 +481,7 @@ async def test():
         assert parse_receipt(sample + "\nRewards PHP 0.50").cents == 105500
         assert parse_receipt("GCash\nTotal Amount Sent\nRef No. 1234567890123\n55.00\nPHP 56.00").cents == 5600
         assert parse_receipt("GCash\nRef No. 1234567890123\nPHP 55.00\nPHP 1.00").cents is None
-        from cogs.receipts import receipt_embed
+        from cogs.receipts import receipt_view
         examples = [
             ("Maya\nMoney sent\nAmount PHP 350\nService fee PHP 5.00\nTotal PHP 355.00\nReference ID: AB-123456\n15 Dec 2026 09:35",
              Receipt(35000, "15 Dec 2026 09:35", "AB123456")),
@@ -498,7 +498,7 @@ async def test():
         ]
         for raw, expected in examples:
             assert parse_receipt(raw) == expected, (expected, parse_receipt(raw))
-        assert "USD 18.50" in receipt_embed(examples[1][1], False).fields[0].value
+        assert "USD 18.50" in receipt_view(examples[1][1], False).children[0].children[0].content
         assert parse_receipt("PayPal\nAvailable balance $18.00") is None
         assert parse_receipt("Maya\nSend money\nPHP 350.00") is None
         from test_receipts import check_receipt_formats
@@ -538,14 +538,19 @@ async def test():
             msg.attachments = [photo]
             ocr.return_value = screen
             await tracker.on_message(msg)
-            fields = msg.reply.await_args.kwargs["embed"].fields
-            assert len(fields) == 3 and "\u20b11,055.00" in fields[0].value
-            assert fields[2].value.startswith("||")
+            assert not msg.reply.await_args.args and "embed" not in msg.reply.await_args.kwargs
+            card = msg.reply.await_args.kwargs["view"].to_components()[0]
+            assert card["type"] == 17 and card.get("accent_color") is None
+            fields = card["components"]
+            assert len(fields) == 5 and fields[0]["content"] == "**Amount Sent**\n```diff\n+ \u20b11,055.00\n```"
+            assert fields[1]["content"] == "**Date Sent**\n```\nDec 15, 2026 1:44 PM\n```"
+            assert fields[2]["content"].startswith("**Ref No.**\n||`") and fields[2]["content"].endswith("`||")
+            assert fields[3]["type"] == 14 and fields[4]["content"].startswith("-# Staff will review")
             row = await b.db.fetchone("SELECT * FROM receipts WHERE attachment_id=401")
             assert row["cents"] == 105500 and len(row["ref_hash"]) == 64
             photo.id = 402
             await tracker.on_message(msg)
-            assert msg.reply.await_args.kwargs["embed"].fields[-1].name == "Possible duplicate"
+            assert "Possible duplicate" in msg.reply.await_args.kwargs["view"].children[0].children[3].content
             msg.guild.id = 23
             assert not await tracker.record(msg, NS(id=403), parse_receipt(sample))
         msg.guild.id = 22
@@ -567,7 +572,7 @@ async def test():
                                      line("Mar1Bank",.12), line("Transfer to",.22),
                                      line("PHP 165.00",.31), line("Dec 17, 2026",.44)], 2.12)
             await tracker.on_message(msg)
-            assert "165.00" in msg.reply.await_args.kwargs["embed"].fields[0].value
+            assert "165.00" in msg.reply.await_args.kwargs["view"].children[0].children[0].content
             assert (await b.db.fetchone("SELECT cents FROM receipts WHERE attachment_id=405"))["cents"] == 16500
             photo.id = 406
             ocr.return_value = Scan([line("PHP 50M", .15)], 2.16)
@@ -590,10 +595,11 @@ async def test():
             check.user.guild_permissions = discord.Permissions.all()
             await tracker.check_receipt(check, msg)
             private = check.followup.send.await_args.kwargs
-            assert private["ephemeral"] and "BC12345678901" in private["embed"].fields[2].value
+            assert private["ephemeral"] and "BC12345678901" in private["view"].children[0].children[2].content
+            assert "No record added" in private["view"].children[0].children[-1].content
             assert not await b.db.fetchone("SELECT 1 FROM receipts WHERE attachment_id=406")
             await tracker.on_message(msg)
-            assert "50.00" in msg.reply.await_args.kwargs["embed"].fields[0].value
+            assert "50.00" in msg.reply.await_args.kwargs["view"].children[0].children[0].content
             assert (await b.db.fetchone("SELECT cents FROM receipts WHERE attachment_id=406"))["cents"] == 5000
             ocr.side_effect = OSError()
             await tracker.on_message(msg)

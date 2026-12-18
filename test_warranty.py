@@ -61,13 +61,30 @@ async def check_warranties(bot):
         row = await tracker.row(701)
         assert row["needs_form"] and row["started"] == start
 
+        kaze = NS(id=762629790314004480)
+        tag = f"<@{kaze.id}>"
         def post(uid, **override):
-            return NS(**(dict(id=uid+1000, author=NS(id=uid,bot=False), content="vouch <@99> for dias, ty!",
+            return NS(**(dict(id=uid+1000, author=NS(id=uid,bot=False), content=f"vouch {tag} for dias, ty!",
+                             mentions=[kaze],
                              created_at=stamp(100), edited_at=None,
-                             attachments=[NS(content_type="image/png",width=100)]) | override))
+                             attachments=[]) | override))
         assert matches(post(711),row)
-        for bad in (post(712), post(711,attachments=[]),post(711,edited_at=stamp(123)),
+        assert row["item"] == "dias"
+        for text in (f"336dias! {tag} +VOUCH", f"vouchhh {tag} diamonds",
+                     f"ty po!! **vouhc**\n<@!{kaze.id}> for dais",
+                     f"{tag} vouching for 336 dias", f"vouch{tag}dias"):
+            assert matches(post(711,content=text,edited_at=stamp(123)),row), text
+        assert matches(post(711,content=f"vouch {tag} 1000vp"),row,"VP")
+        legacy = dict(row, item=None)
+        assert matches(post(711,content=f"<3 VOUCH\u3164{tag} 336dias"),legacy)
+        assert not matches(post(711,content=f"vouch {tag} thank you po!"),legacy)
+        assert not matches(post(711),legacy,"VP")
+        assert matches(post(711,content=f"nflix {tag} vouch!"),legacy,"one m. sl. netpliks")
+        for bad in (post(712), post(711,mentions=[]),post(711,edited_at=stamp(WINDOW)),
                     post(711,created_at=stamp(WINDOW)),post(711,created_at=stamp(-1)),
+                    post(711,content=f"vouch {tag} robux"),post(711,content=f"{tag} dias"),
+                    post(711,content=f"vouch {tag} ty po"),post(711,content="vouch @kaze dias"),
+                    post(711,content="vouch <@99> dias",mentions=[NS(id=99)]),
                     post(711,content="vouch <@88> for dias, ty"),post(711,content="thanks")):
             assert not matches(bad,row)
         posts.extend([post(711),post(712),post(713)])
