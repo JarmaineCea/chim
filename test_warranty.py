@@ -29,7 +29,7 @@ async def check_warranties(bot):
     guild.get_channel_or_thread = lambda cid: vouches if cid == 321 else None
     rooms = {}
     guild.get_channel = rooms.get
-    for cid in (701, 702, 703, 704, 705):
+    for cid in (701, 702, 703, 704, 705, 706, 707, 708):
         await db.execute("""INSERT INTO tickets
             (channel_id,guild_id,owner_id,number,panel_name,original_name,current_name,claimed_by)
             VALUES (?,123,?,?, 'Order Panel','order','done',99)""", (cid,cid+10,cid))
@@ -87,7 +87,13 @@ async def check_warranties(bot):
                     post(711,content="vouch <@99> dias",mentions=[NS(id=99)]),
                     post(711,content="vouch <@88> for dias, ty"),post(711,content="thanks")):
             assert not matches(bad,row)
-        posts.extend([post(711),post(712),post(713)])
+        assert matches(post(711), dict(row, item="336 MLBB dias"))
+        assert matches(post(711,content=f"vouch {tag} 1000vp"),dict(row,item="Valorant Points"))
+        await db.execute("UPDATE tickets SET opened_ts=? WHERE channel_id=707", (start-300,))
+        posts.extend([post(711),post(712),post(713),
+                      post(716,content=f"vouch {tag} for mobile legends"),
+                      post(717,created_at=stamp(-60)),
+                      post(718,content=f"vouch {tag} ty")])
         await tracker.record_form(721,712,123,start+100)
         await tracker.record_form(722,712,123,start+WINDOW)
         from monitoring import MonitorFormButton
@@ -111,10 +117,16 @@ async def check_warranties(bot):
             tracker = Warranty(bot)
             await tracker.check()
         assert not rooms[701].send.called and not rooms[703].send.called
+        for cid in (706,707,708):
+            rooms[cid].send.assert_not_awaited()
+        posts[:] = [p for p in posts if p.author.id != 713]
+        posts.append(post(718,id=2718,created_at=stamp(WINDOW-20)))
         for cid, missing in ((702,"monitoring form"),(704,"vouch")):
             ch = rooms[cid]
             ch.send.assert_awaited_once()
-            assert missing in ch.send.await_args.args[0]
+            reminder = ch.send.await_args.args[0]
+            assert missing in reminder and reminder.count("<t:")==1 and len(reminder)<100
+            assert ("vouch" in reminder) == (cid==704)
             assert ch.send.await_args.kwargs["allowed_mentions"].to_dict()["users"] == [cid+10]
         posts.append(post(714,created_at=stamp(WINDOW+1)))
         with patch("cogs.warranty.time", NS(time=lambda:start+WINDOW+60)):
@@ -125,7 +137,11 @@ async def check_warranties(bot):
             perms.read_message_history = True
             await tracker.check()
             await tracker.check()
-            for cid in (701,703):
+            for cid in (706,707):
+                rooms[cid].edit.assert_awaited_once()
+                assert rooms[cid].edit.await_args.kwargs["name"]=="vouch-review"
+                assert (await tracker.row(cid))["outcome"].endswith(f"/{cid+1010}")
+            for cid in (701,703,708):
                 rooms[cid].edit.assert_not_awaited()
                 assert (await tracker.row(cid))["outcome"]=="Requirements met"
             for cid, missing in ((702,"monitoring form"),(704,"vouch"),(705,"vouch and monitoring form")):

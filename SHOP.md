@@ -21,6 +21,7 @@ Test with DEV_GUILD_ID set to your test server before syncing globally. Enable m
 ## Orders and tickets
 
 * Vouch within 12 hours in the configured vouch channel. The ticket opener should mention Kaze (762629790314004480), say “vouch” and name the item in any order. Corrections within the window count. A screenshot is optional. Chim compares the name with the delivered or latest queued item, allowing common aliases and minor typos. Without a recorded item, Chim can only check for descriptive text. Any required monitoring form is still due within the same window.
+* Chim sends one short reminder in the final hour for missing requirements. A verified vouch stays recorded across restarts and later message changes. At expiry, a possible match from the ticket owner goes to `vouch-review` if all other requirements are met. Check the message link in the channel rename audit reason or transcript. Early matches must be from this ticket's lifetime, at most 12 hours before tracking began, and include Kaze, the item and a vouch. Staff handle review decisions manually.
 
 * In an open ticket, /queue renames the channel to quantity．item and moves it to Processing. For example, 336 and Dias become 336．dias. Queueing again uses the latest order. Done tickets keep their names and categories.
 

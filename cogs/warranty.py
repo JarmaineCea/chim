@@ -17,6 +17,7 @@ DEFAULT_URL = "https://discord.com/channels/1021072905259450479/1056131524845654
 KAZE_ID = 762629790314004480
 KAZE_TAG = re.compile(rf"<@!?{KAZE_ID}>")
 ALIASES = {
+    "valorantpoints": "vp", "mlbb": "ml", "hbiow": "hbo",
     "dia": "dias", "diamond": "dias", "diamonds": "dias",
     "rbx": "robux", "dekor": "decor", "dekors": "decor", "decors": "decor",
     "netpliks": "netflix", "nflix": "netflix", "nitrobooster": "nitro",
@@ -50,6 +51,7 @@ def words(text):
     text = re.sub(r"<(?:[@#]|a?:|t:)[^<>]*>|https?://\S+", " ", text)
     text = text.replace("\u3164", " ").replace("\u2800", " ")
     text = unicodedata.normalize("NFKC", text).casefold().replace("\u200b", "")
+    text = re.sub(r"\bvalorant\s+points?\b", "vp", text)
     return [ALIASES.get(w, w) for w in re.findall(r"[^\W\d_]+", text) if w not in FILLER]
 
 
@@ -60,6 +62,14 @@ def is_vouch(word):
 def mentions_item(tokens, items):
     labels = [set(words(item)) for item in items if item]
     labels = [label - MODIFIERS or label for label in labels if label]
+    # Common shop shorthand omits the game or platform name.
+    for label in labels:
+        if "dias" in label:
+            label.discard("ml")
+        if "nitro" in label or "decor" in label:
+            label.discard("discord")
+        if "vp" in label:
+            label.discard("valorant")
     if not labels:
         # Older/manual tickets can lack both a delivery and a queued item.
         return any(len(t) > 1 and t not in MODIFIERS for t in tokens)
@@ -150,10 +160,13 @@ class Warranty(commands.Cog):
 
     async def row(self, channel_id):
         return await self.db.fetchone(
-            """SELECT w.*, t.guild_id, t.owner_id FROM warranties w JOIN tickets t USING(channel_id)
+            """SELECT w.*, t.guild_id, t.owner_id, t.opened_ts FROM warranties w JOIN tickets t USING(channel_id)
                WHERE w.channel_id=? AND t.closed=0""", (channel_id,))
 
     async def find_vouch(self, row, guild):
+        # Never discard a confirmed vouch on a later edit, deletion or restart.
+        if row["vouch_id"]:
+            return row["vouch_id"], None
         channel = guild.get_channel_or_thread(row["vouch_channel"])
         if channel is None:
             raise RuntimeError("Vouch channel unavailable")
@@ -161,16 +174,40 @@ class Warranty(commands.Cog):
         if not (perms.view_channel and perms.read_message_history and self.bot.intents.message_content):
             raise RuntimeError("Cannot verify vouch history")
         # Recheck original posts, including ones sent while Chim was offline.
-        start = datetime.fromtimestamp(row["started"] - 1, timezone.utc)
+        # A customer can post before staff marks a manual delivery done.
+        # Earlier matches are for review only, never automatic approval.
+        earliest = max(row["opened_ts"] or row["started"], row["started"] - WINDOW)
+        earliest = min(earliest, row["started"])
+        start = datetime.fromtimestamp(earliest - 1, timezone.utc)
         end = datetime.fromtimestamp(row["started"] + WINDOW + 1, timezone.utc)
         queued = await self.db.fetchone(
             """SELECT item FROM queue_orders WHERE guild_id=? AND source_channel_id=?
                ORDER BY id DESC LIMIT 1""", (row["guild_id"], row["channel_id"]))
+        item = queued["item"] if queued else None
+        candidate = None
         async for msg in channel.history(limit=None, after=start, before=end, oldest_first=True):
-            if matches(msg, row, queued["item"] if queued else None) and not await self.db.fetchone(
+            when = msg.created_at.timestamp()
+            if (msg.author.id != row["owner_id"] or msg.author.bot
+                    or not earliest <= when < row["started"] + WINDOW):
+                continue
+            valid = matches(msg, row, item)
+            if not valid:
+                tokens = set(words(msg.content))
+                tagged = KAZE_TAG.search(msg.content)
+                named = mentions_item(tokens, (row["item"], item))
+                vouched = any(is_vouch(t) for t in tokens)
+                if when < row["started"]:
+                    if not (tagged and named and vouched):
+                        continue
+                elif not ((tagged and named) or (vouched and (tagged or named))):
+                    continue
+            if await self.db.fetchone(
                     "SELECT 1 FROM warranties WHERE vouch_id=? AND channel_id!=?", (msg.id, row["channel_id"])):
-                return msg.id
-        return None
+                continue
+            if valid:
+                return msg.id, None
+            candidate = msg.id
+        return None, candidate
 
     async def evaluate(self, channel, *, closing=False):
         """Return a hold message only while the ticket must stay open."""
@@ -183,14 +220,14 @@ class Warranty(commands.Cog):
             if not row["outcome"]:
                 if not closing and now < deadline and (row["reminded"] or now < deadline-3600):
                     return ""
-                vouch = await self.find_vouch(row, channel.guild)
+                vouch, candidate = await self.find_vouch(row, channel.guild)
                 missing = []
-                if not vouch:
+                if not vouch and not candidate:
                     missing.append("vouch")
                 if row["needs_form"] and not row["form_at"]:
                     missing.append("monitoring form")
                 await self.db.execute("UPDATE warranties SET vouch_id=? WHERE channel_id=?", (vouch, channel.id))
-                if not missing:
+                if not missing and not candidate:
                     if closing or now >= deadline:
                         await self.db.execute("UPDATE warranties SET outcome='Requirements met' WHERE channel_id=?", (channel.id,))
                     elif now >= deadline-3600:
@@ -198,26 +235,29 @@ class Warranty(commands.Cog):
                     return ""
                 reason = " and ".join(missing)
                 if now < deadline:
+                    if not missing:
+                        if now >= deadline-3600:
+                            await self.db.execute("UPDATE warranties SET reminded=1 WHERE channel_id=?", (channel.id,))
+                        return "Possible vouch found. Keeping this ticket open for corrections until the deadline."
                     if now >= deadline-3600 and not row["reminded"] and time.time() < deadline:
-                        actions = []
-                        if not vouch:
-                            actions.append(f"post a vouch in <#{row['vouch_channel']}> with the word 'vouch', "
-                                           f"a ping for <@{KAZE_ID}> and your item name")
-                        if "monitoring form" in missing:
-                            actions.append("submit the monitoring form from your delivery DM")
+                        reminder = reason.replace("vouch", f"vouch in <#{row['vouch_channel']}>")
                         await channel.send(
-                            f"<@{row['owner_id']}> please " + " and ".join(actions)
-                            + f" by <t:{int(deadline)}:t> (<t:{int(deadline)}:R>) to keep your warranty ♡",
+                            f"<@{row['owner_id']}> gentle reminder ♡ {reminder} by <t:{int(deadline)}:t> please",
                             allowed_mentions=discord.AllowedMentions(
                                 users=[discord.Object(id=row["owner_id"])], roles=False, everyone=False))
                         await self.db.execute("UPDATE warranties SET reminded=1 WHERE channel_id=?", (channel.id,))
                     return f"Ticket kept open until <t:{int(deadline)}:R> or submission of the missing {reason}."
-                outcome = "Voided warranty — missing " + reason
+                if missing:
+                    outcome = "Voided warranty — missing " + reason
+                else:
+                    outcome = (f"Review vouch: https://discord.com/channels/{row['guild_id']}/"
+                               f"{row['vouch_channel']}/{candidate}")
                 await self.db.execute("UPDATE warranties SET outcome=? WHERE channel_id=?", (outcome, channel.id))
                 row = await self.row(channel.id)
-            if not row["renamed"] and row["outcome"].startswith("Voided"):
-                if channel.name != "voided":
-                    await channel.edit(name="voided", reason=row["outcome"])
+            if not row["renamed"] and row["outcome"].startswith(("Voided", "Review vouch")):
+                name = "voided" if row["outcome"].startswith("Voided") else "vouch-review"
+                if channel.name != name:
+                    await channel.edit(name=name, reason=row["outcome"])
                 await self.db.execute("UPDATE warranties SET renamed=1 WHERE channel_id=?", (channel.id,))
             return ""
 
@@ -238,7 +278,7 @@ class Warranty(commands.Cog):
                 """SELECT w.channel_id,t.guild_id FROM warranties w JOIN tickets t USING(channel_id)
                    WHERE t.closed=0 AND ((outcome IS NULL AND
                    ((reminded=0 AND started<=?) OR started<=?)) OR
-                   (outcome LIKE 'Voided%' AND renamed=0)) ORDER BY started""", (now-REMINDER,now-WINDOW))
+                   ((outcome LIKE 'Voided%' OR outcome LIKE 'Review vouch%') AND renamed=0)) ORDER BY started""", (now-REMINDER,now-WINDOW))
             for row in due:
                 try:
                     guild = self.bot.get_guild(row["guild_id"])
