@@ -149,6 +149,15 @@ class Warranty(commands.Cog):
             need = "vouch and monitoring form" if row["needs_form"] else "vouch"
             return f"Warranty requires {need} by <t:{int(row['started']+WINDOW)}:f>."
 
+    async def stop_order(self, ticket_id, status):
+        """A cancelled or refunded order no longer needs a vouch or form."""
+        async with self.lock:
+            await self.db.execute(
+                """UPDATE warranties SET outcome=?, renamed=1 WHERE channel_id=?
+                   AND (outcome IS NULL OR outcome IN ('Order cancelled', 'Order refunded')
+                        OR (renamed=0 AND (outcome LIKE 'Voided%' OR outcome LIKE 'Review vouch%')))""",
+                (f"Order {status}", ticket_id))
+
     async def record_form(self, dm_id, user_id, guild_id, when):
         async with self.lock:
             await self.db.execute(

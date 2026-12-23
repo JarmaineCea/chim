@@ -49,7 +49,9 @@ class Queue(commands.Cog):
             row = await self.db.fetchone("SELECT status FROM queue_orders WHERE guild_id=? AND message_id=?", key)
             if not row:
                 return "Order not found."
-            if row["status"] == "delivered" and status != "delivered":
+            if row["status"] in ("cancelled", "refunded") and status not in ("cancelled", "refunded"):
+                return f"Already {row['status']}."
+            if row["status"] == "delivered" and status == "processing":
                 return "Already delivered."
             await self.db.execute("UPDATE queue_orders SET status=? WHERE guild_id=? AND message_id=?", (status,*key))
             try:
@@ -59,19 +61,20 @@ class Queue(commands.Cog):
                         return "Queue channel unavailable."
                     channel = self.bot.get_partial_messageable(int(channel_id), guild_id=guild_id)
                     message = await channel.fetch_message(message_id)
-                content = re.sub(r"\[(queued|processing|delivered)\]\(", f"[{status}](", message.content, count=1)
-                await message.edit(content=content, view=OrderStatus(), allowed_mentions=discord.AllowedMentions.none())
+                content = re.sub(r"\[(queued|noted|processing|delivered|cancelled|refunded)\]\(", f"[{status}](", message.content, count=1)
+                view = None if status in ("cancelled", "refunded") else OrderStatus()
+                await message.edit(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
             except (discord.HTTPException, ValueError, TypeError):
                 log.exception("Could not refresh order confirmation %s", message_id)
                 return "Status saved. Select the same status on the order post to retry."
         return ""
 
-    async def deliver_ticket(self, guild_id, ticket_id):
+    async def sync_ticket_status(self, guild_id, ticket_id, status):
         orders = await self.db.fetchall(
             """SELECT message_id, order_channel_id FROM queue_orders
-               WHERE guild_id=? AND source_channel_id=? AND status != 'delivered'""", (guild_id, ticket_id))
+               WHERE guild_id=? AND source_channel_id=? AND status != ?""", (guild_id, ticket_id, status))
         for order in orders:
-            warning = await self.set_status(guild_id, order["message_id"], "delivered",
+            warning = await self.set_status(guild_id, order["message_id"], status,
                                             channel_id=order["order_channel_id"])
             if warning:
                 log.warning("Ticket %s, order %s: %s", ticket_id, order["message_id"], warning)

@@ -16,6 +16,54 @@ class OfflineLoop(asyncio.SelectorEventLoop):
         super().__init__()
         self._selector.select=lambda timeout: time.sleep(min(0.001,timeout or 0.001)) or []
 
+async def check_order_renames(bot):
+    tickets = bot.get_cog("Tickets")
+    queue = bot.get_cog("Queue")
+    warranty = bot.get_cog("Warranty")
+    category = NS(name="Cancelled", id=8851)
+    guild = NS(id=8850, categories=[category])
+    ch = MagicMock(spec=discord.TextChannel)
+    ch.id, ch.guild, ch.category_id, ch.name = 8852, guild, 8853, "1000．vp"
+    ch.permissions_for.return_value.manage_channels = True
+    await bot.db.execute("""INSERT INTO tickets (channel_id,guild_id,owner_id,number)
+                            VALUES (8852,8850,8854,1)""")
+    await bot.db.execute("INSERT INTO warranties(channel_id,vouch_channel,started) VALUES (8852,8855,1)")
+    posts = {}
+    for mid, ticket, status in [(8860,8852,"queued"), (8861,8852,"processing"), (8862,8858,"queued")]:
+        await bot.db.execute("""INSERT INTO queue_orders
+            (guild_id,source_channel_id,message_id,item,quantity,deliver_to,added_by,order_channel_id,status)
+            VALUES (8850,?,?,'vp','1000','customer',8856,8857,?)""", (ticket,mid,status))
+        posts[mid] = NS(content=f"[{status}](ticket) 1000．vp <@8854>", edit=AsyncMock())
+    target = NS(fetch_message=AsyncMock(side_effect=posts.__getitem__))
+    with patch.object(bot, "get_partial_messageable", return_value=target):
+        event = NS(channel=ch, guild_id=guild.id, user="staff", response=AsyncMock(), followup=AsyncMock())
+        await tickets.rename.callback(tickets, event, "cancelled")
+        assert ch.edit.await_args.kwargs["category"] is category
+        assert ch.edit.await_args.kwargs["sync_permissions"] is False
+        ch.edit.reset_mock()
+        for name, status in (("cancelled","cancelled"), ("refund．vp","refunded"), ("refunded","refunded")):
+            before = NS(name=ch.name)
+            ch.name = name
+            await tickets.on_guild_channel_update(before, ch)
+            for mid in (8860,8861):
+                update = posts[mid].edit.await_args.kwargs
+                assert update["content"] == f"[{status}](ticket) 1000．vp <@8854>"
+                assert update["view"] is None and not update["allowed_mentions"].users
+                posts[mid].content = update["content"]
+            assert (await warranty.row(ch.id))["outcome"] == "Order " + status
+            assert not await warranty.hold(ch)
+            ch.category_id = category.id
+        assert target.fetch_message.await_count == 4
+        assert await queue.set_status(guild.id, 8860, "processing", message=posts[8860])
+        assert (await bot.db.fetchone("SELECT status FROM queue_orders WHERE message_id=8860"))["status"] == "refunded"
+        posts[8862].edit.assert_not_awaited()
+        ch.send.assert_not_awaited()
+        ch.edit.assert_awaited_once()
+        assert ch.edit.await_args.kwargs["category"] is category
+        assert not ch.edit.await_args.kwargs["sync_permissions"]
+    print("Cancelled and refunded ticket renames passed")
+
+
 async def test():
     b=bot.Bot()
     b.db.path=":memory:"
@@ -824,6 +872,7 @@ async def test():
         print('Partnership, autoresponse, sticky checks passed')
         from test_warranty import check_warranties
         await check_warranties(b)
+        await check_order_renames(b)
         from test_decor import check_decor
         await check_decor(b)
         del b.schedule_sticky_refresh

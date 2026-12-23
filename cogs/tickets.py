@@ -38,6 +38,15 @@ def _done_name(name: str) -> bool:
     return bool(re.match(r"^done(?:$|[.\uff0e\u3002-])", name.casefold()))
 
 
+def _order_status(name: str) -> str | None:
+    if _done_name(name):
+        return "delivered"
+    match = re.match(r"^(cancelled|canceled|refund|refunded)(?:$|[.．。-])", name.casefold())
+    if match:
+        return "refunded" if match[1].startswith("refund") else "cancelled"
+    return None
+
+
 def _stage_category(guild, stage):
     matches = [c for c in guild.categories if c.name.strip().casefold() == stage]
     return matches[0] if len(matches) == 1 else None
@@ -395,13 +404,13 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         """Return a private staff note, or None outside an active ticket."""
         if not isinstance(channel, discord.TextChannel) or not await self.open_ticket_row(channel.id):
             return None
-        if _done_name(channel.name) or getattr(channel.category, "name", "").strip().casefold() == "done":
+        if _order_status(channel.name) or getattr(channel.category, "name", "").strip().casefold() in ("done", "cancelled"):
             return None
         edits = {}
         note = ""
         # Keep the full quantity even when a long item needs shortening.
         amount, product = _clean_channel_part(quantity), _clean_channel_part(item)
-        if not product or not amount or len(amount) > 98 or _done_name(amount):
+        if not product or not amount or len(amount) > 98 or _order_status(amount):
             note = " Rename skipped. Check the quantity and item name."
         else:
             name = f"{amount}{NAME_SEP}{product[:99 - len(amount)]}"
@@ -839,14 +848,22 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
 
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):
-        if (not isinstance(after, discord.TextChannel)
-                or before.name == after.name or not _done_name(after.name)):
+        if not isinstance(after, discord.TextChannel) or before.name == after.name:
+            return
+        status = _order_status(after.name)
+        if not status:
             return
         ticket = await self.open_ticket_row(after.id)
-        if not ticket and not _looks_like_ticket(before):
+        if not ticket and (status != "delivered" or not _looks_like_ticket(before)):
             return
         # Both manual renames and /ticket rename produce this event.
-        if ticket and not _done_name(before.name):
+        stage = "done" if status == "delivered" else "cancelled"
+        if ticket and status != "delivered":
+            try:
+                await self.bot.get_cog("Warranty").stop_order(after.id, status)
+            except Exception:
+                log.exception("Could not stop warranty for ticket %s", after.id)
+        elif ticket and not _done_name(before.name):
             try:
                 await self.bot.get_cog("Warranty").start(after.id)
             except Exception:
@@ -855,22 +872,22 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
         queue = self.bot.get_cog("Queue")
         if ticket and queue:
             try:
-                await queue.deliver_ticket(ticket["guild_id"], after.id)
+                await queue.sync_ticket_status(ticket["guild_id"], after.id, status)
             except Exception:
-                log.exception("Could not sync queue for completed ticket %s", after.id)
-        destination = _stage_category(after.guild, "done")
+                log.exception("Could not sync queue for ticket %s", after.id)
+        destination = _stage_category(after.guild, stage)
         if destination is None or after.category_id == destination.id:
             return
         try:
             await after.edit(category=destination, sync_permissions=False,
-                             reason="Ticket renamed to done")
+                             reason=f"Ticket renamed to {stage}")
         except discord.HTTPException:
-            log.exception("Could not move ticket %s to Done", after.id)
+            log.exception("Could not move ticket %s to %s", after.id, stage)
 
     @app_commands.guild_only()
     @app_commands.command(name="rename", description="Rename the current ticket channel")
     @app_commands.describe(
-        before_dot="Ticket name, or text before the dot (for example, done or 1000)",
+        before_dot="Ticket name, or text before the dot (for example, done, cancelled, refund or 1000)",
         after_dot="Optional text after the dot (for example, vp)",
     )
     async def rename(
@@ -901,13 +918,15 @@ class Tickets(commands.GroupCog, group_name="ticket", group_description="Ticket 
 
         edits = {"name": clean_name}
         note = ""
-        if _done_name(clean_name):
-            destination = _stage_category(channel.guild, "done")
+        status = _order_status(clean_name)
+        if status:
+            stage = "done" if status == "delivered" else "cancelled"
+            destination = _stage_category(channel.guild, stage)
             if destination is None:
-                note = " Move skipped. The server needs exactly one category named Done."
+                note = f" Move skipped. The server needs exactly one category named {stage.title()}."
             elif channel.category_id != destination.id:
                 edits.update(category=destination, sync_permissions=False)
-                note = " Moved to **Done**."
+                note = f" Moved to **{stage.title()}**."
 
         try:
             await asyncio.wait_for(channel.edit(**edits, reason=f"Ticket renamed by {member}"), timeout=15)
