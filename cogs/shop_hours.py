@@ -65,9 +65,9 @@ class ShopHours(commands.Cog):
                 try:
                     card = await cards.resolve(self.db, guild, guild.me, row[field])
                     if card:
-                        await channel.send(**mentions.public_post(**card))
+                        sent = await channel.send(**mentions.public_post(**card))
                     else:
-                        await channel.send(spaced(row[field]), allowed_mentions=mentions.CHANNEL)
+                        sent = await channel.send(spaced(row[field]), allowed_mentions=mentions.CHANNEL)
                 except cards.CardError as exc:
                     log.warning("Shop notice skipped in %s: %s", channel.id, exc)
                 except (discord.HTTPException, OSError):
@@ -75,6 +75,22 @@ class ShopHours(commands.Cog):
                     await self.db.execute(
                         "UPDATE shop_hours SET last_slot=? WHERE guild_id=? AND last_slot=?",
                         (row["last_slot"], guild.id, slot))
+                else:
+                    # Cleanup must never release the slot and resend a successful notice.
+                    await self.db.execute(
+                        """UPDATE shop_hours SET notice_channel_id=?, notice_message_id=?
+                           WHERE guild_id=? AND last_slot=?""",
+                        (channel.id, sent.id, guild.id, slot))
+                    previous_id = row["notice_message_id"]
+                    if previous_id and previous_id != sent.id:
+                        previous = guild.get_channel(row["notice_channel_id"])
+                        if previous:
+                            try:
+                                await previous.get_partial_message(previous_id).delete()
+                            except discord.NotFound:
+                                pass  # Already removed by a moderator.
+                            except (discord.HTTPException, OSError):
+                                log.exception("Could not delete previous shop notice %s", previous_id)
 
     @app_commands.command(name="shophours", description="View or update daily shop announcements (Philippine time)")
     @app_commands.guild_only()

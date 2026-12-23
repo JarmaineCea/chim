@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS shop_hours (
     closed_message TEXT NOT NULL,
     enabled INTEGER NOT NULL,
     enabled_at INTEGER NOT NULL,
-    last_slot TEXT
+    last_slot TEXT,
+    notice_channel_id INTEGER,
+    notice_message_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS receipts (
     attachment_id INTEGER PRIMARY KEY,
@@ -202,6 +204,7 @@ class Database:
         """Add columns introduced after the first release to existing databases."""
         buttons = dict.fromkeys(("button_label", "button_url", "button_reply", "button_key"), "TEXT")
         new_columns = {
+            "shop_hours": {"notice_channel_id": "INTEGER", "notice_message_id": "INTEGER"},
             "warranties": {"item": "TEXT"},
             "decor_tiers": {"piece_count": "INTEGER", "bundle_nb": "INTEGER", "bundle_regular": "INTEGER"},
             "embed_cards": {"compact_post": "INTEGER NOT NULL DEFAULT 0"},

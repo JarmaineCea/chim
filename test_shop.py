@@ -281,7 +281,9 @@ async def test():
         hours=b.get_cog("ShopHours")
         command=b.tree.get_command("shophours")
         assert command.default_permissions.administrator and command.guild_only
-        notice=NS(id=801, send=AsyncMock(), permissions_for=lambda _:discord.Permissions.all())
+        notices = {mid: NS(id=mid, delete=AsyncMock()) for mid in range(810, 814)}
+        notice=NS(id=801, send=AsyncMock(side_effect=list(notices.values())),
+                  get_partial_message=notices.__getitem__, permissions_for=lambda _:discord.Permissions.all())
         shop=NS(id=802, me=NS(),get_channel=lambda cid: notice if cid==801 else None)
         notice.guild=shop
         admin=NS(guild=shop, response=AsyncMock(), permissions=discord.Permissions.none())
@@ -309,7 +311,11 @@ async def test():
             await command.callback(hours,admin,closed_message="Closed. Tickets welcome.")
             await hours.dispatch_due(evening+timedelta(seconds=30))
             assert notice.send.await_count==2
+            notices[810].delete.assert_awaited_once()
+            notices[811].delete.assert_not_awaited()
             await hours.dispatch_due(morning+timedelta(days=1))
+            notices[811].delete.assert_awaited_once()
+            notices[812].delete.assert_not_awaited()
             assert notice.send.await_args.args==("Open now!",)
             await hours.dispatch_due(evening+timedelta(days=1))
             assert notice.send.await_args.args==("Closed. Tickets welcome.",)
@@ -318,6 +324,8 @@ async def test():
             await command.callback(hours,admin,enabled=True)
             await hours.dispatch_due(morning+timedelta(days=2,minutes=5))
             assert notice.send.await_count==4
+            notices[812].delete.assert_awaited_once()
+            notices[813].delete.assert_not_awaited()
         print("Shop hours, Philippine time, admin access, edits, pause and duplicate checks passed")
         from cogs.tickets import renamed_ticket_channel as rename
         assert rename('1000.vp')==rename('1000','vp')=='1000．vp'
